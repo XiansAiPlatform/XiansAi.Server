@@ -51,10 +51,10 @@ public class MongoPersonalDataSourcesTests : IClassFixture<MongoDbFixture>
     }
 
     /// <summary>Platform-wide collections with no tenant field, so only all-tenant requests reach them.</summary>
-    private static readonly HashSet<string> PlatformCollections = ["admin_capability_matrix"];
+    internal static readonly HashSet<string> PlatformCollections = ["admin_capability_matrix"];
 
     /// <summary>Stores one record of the person in every collection of an area.</summary>
-    private static readonly Dictionary<string, Func<IMongoDatabase, TestPerson, string, Task>> Seeds = new()
+    internal static readonly Dictionary<string, Func<IMongoDatabase, TestPerson, string, Task>> Seeds = new()
     {
         ["conversations"] = async (db, person, tenant) => await SeedThreadAsync(db, person, tenant, person.Email),
         ["contacts"] = (db, person, tenant) => Insert(db, "contacts", new()
@@ -124,10 +124,10 @@ public class MongoPersonalDataSourcesTests : IClassFixture<MongoDbFixture>
 
     private static PersonalDataArea Area(string name) => MongoPersonalDataSources.Areas.Single(area => area.Name == name);
 
-    private static Task Insert(IMongoDatabase database, string collection, BsonDocument document) =>
+    internal static Task Insert(IMongoDatabase database, string collection, BsonDocument document) =>
         database.GetCollection<BsonDocument>(collection).InsertOneAsync(document);
 
-    private static async Task<string> SeedThreadAsync(IMongoDatabase database, TestPerson person, string tenant, string participantId)
+    internal static async Task<string> SeedThreadAsync(IMongoDatabase database, TestPerson person, string tenant, string participantId)
     {
         var threadId = ObjectId.GenerateNewId();
         await Insert(database, "conversation_thread", new()

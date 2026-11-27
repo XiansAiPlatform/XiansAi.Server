@@ -16,6 +16,8 @@ Everything is off unless `Privacy:Enabled` is `true`.
 | `IPrivacyRequestRepository` | Creates, lists, cancels, claims, updates and closes requests |
 | `IPrivacySubjectResolver` | Turns one identifier into every identifier of the person within a scope |
 | `IPersonalDataContributor` | Contract for exporting and erasing one data area |
+| `MongoPersonalDataContributor` | Exports and erases one MongoDB data area, with the discovery filters |
+| `IPrivacyFieldDecryptor` | Decrypts message text and webhook headers for export |
 | `IPersonalDataSource` | Counts a person's records in one data area |
 | `IPersonalDataDiscovery` | Lists every data source holding a person's data, with record counts |
 | `IExportWriter` | Contract for writing export entries (JSON and files) |
@@ -36,7 +38,8 @@ Settings live under the `Privacy` section. Environment variables use `__` in pla
 | `Privacy:MaxAttempts` | `10` | Attempts allowed for an erasure before it is marked `Failed`. |
 
 When enabled, `IPseudonymiser` (singleton), `IPrivacyRequestRepository`, `IPrivacySubjectResolver`,
-`IPersonalDataDiscovery` and `IPrivacyExporter` (scoped) are registered by `SharedServices.AddPrivacyServices`.
+`IPersonalDataDiscovery`, `IPrivacyExporter`, `IPrivacyFieldDecryptor` and one `IPersonalDataContributor` per
+MongoDB data area (scoped) are registered by `SharedServices.AddPrivacyServices`.
 
 ### Startup checks
 
@@ -194,7 +197,38 @@ the filter for every collection. Filters are built with `PrivacyFilters`:
 
 To add a data source, add a collection to `MongoPersonalDataSources` or register another `IPersonalDataSource`
 (such as one for Temporal) in `AddPrivacyServices`. Discovery only uses the interface, so nothing else changes.
-Add the store to the record of processing below.
+Add the store to the record of processing below, and give the collection rules in `MongoPersonalDataContributors`.
+
+## MongoDB contributors
+
+Every data area in `MongoPersonalDataSources` has a `MongoPersonalDataContributor` with the same `Name`. It uses
+the area's filters, so export and erasure reach exactly what discovery counts. `Order` follows the list of areas,
+so `conversations` runs first and `account` last. Rules per collection are in `MongoPersonalDataContributors.Rules`;
+a test fails if an area or collection has none.
+
+### Export
+
+Each collection's documents are written as `<area>/<collection>/0001.json`, `0002.json`, ..., up to 500 documents
+per file, sorted by `_id`. Collections with no records write nothing.
+
+| Shape | Collections | What is exported |
+|---|---|---|
+| Full | Most collections | The whole document |
+| Message text | `conversation_message` | The whole document, with `text` decrypted (text that isn't encrypted is kept as is) |
+| Webhook incoming | `webhook_incomings` | The whole document, with headers decrypted and credential headers (`Authorization`, `Cookie`, ...) shown as `***` |
+| Without secrets | `api_keys`, `secret_vault` | The whole document without `hashed_key` / `encrypted_value`. Secret values are never exported |
+| Reference | All `ownership` collections | Only `_id`, `name`, tenant and dates, plus the person's own values in `created_by`, `updated_by`, `reverted_by`, `participant_id` and the access lists. Other people's IDs and settings are left out |
+
+### Erasure
+
+Collections are erased in reverse order, so dependents go first: feedback and messages before their threads.
+Each filter is built just before its delete. Deletes are idempotent, so a retried request repeats safely.
+
+| Action | Collections |
+|---|---|
+| Delete | `conversations`, `contacts`, `invitations`, `documents`, `activity-and-logs`, `webhook_incomings`, `api_keys`, `certificates` |
+| Delete with secret values | `secret_vault`: each value is removed from the secret store (`ISecretStoreProvider`) before the record |
+| Not implemented yet | `usage`, `audit`, `webhook_deliveries`, `ownership`, `account`. These need anonymising, not deleting. Erasure deletes what it can in the area, then throws a `PrivacyRequestException` naming these collections, so a request never completes while they remain |
 
 ## Export format
 
@@ -323,6 +357,8 @@ Rules that apply across the table:
 | Discovery | `Shared/Services/Privacy/PersonalDataDiscovery.cs` |
 | MongoDB sources | `Shared/Services/Privacy/MongoPersonalDataSources.cs` |
 | Filter helpers | `Shared/Services/Privacy/PrivacyFilters.cs` |
+| MongoDB contributors and their rules | `Shared/Services/Privacy/MongoPersonalDataContributors.cs` |
+| Decryption of exported fields | `Shared/Services/Privacy/PrivacyFieldDecryptor.cs` |
 | Exporter, context and manifest | `Shared/Services/Privacy/Export/PrivacyExporter.cs` |
 | ZIP export writer | `Shared/Services/Privacy/Export/ZipExportWriter.cs` |
 | Export entry path rules | `Shared/Services/Privacy/Export/ExportEntryPath.cs` |

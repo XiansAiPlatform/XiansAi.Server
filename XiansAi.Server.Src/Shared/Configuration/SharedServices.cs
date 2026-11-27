@@ -179,6 +179,19 @@ public static class SharedServices
                 new MongoPersonalDataSource(area, provider.GetRequiredService<IDatabaseService>()));
         }
 
+        // One contributor per area exports and erases what its source counts, with the same filters.
+        services.AddScoped<IPrivacyFieldDecryptor, PrivacyFieldDecryptor>();
+        foreach (var area in MongoPersonalDataSources.Areas)
+        {
+            services.AddScoped<IPersonalDataContributor>(provider => new MongoPersonalDataContributor(
+                area,
+                MongoPersonalDataContributors.OrderOf(area),
+                MongoPersonalDataContributors.Rules[area.Name],
+                provider.GetRequiredService<IDatabaseService>(),
+                provider.GetRequiredService<IPrivacyFieldDecryptor>(),
+                provider.GetRequiredService<ISecretStoreProvider>()));
+        }
+
         return services;
     }
 
