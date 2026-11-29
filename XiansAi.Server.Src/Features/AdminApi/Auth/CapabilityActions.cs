@@ -252,6 +252,12 @@ public static class CapabilityActions
     // nothing here.
     public const string TenantAgentAccessAccess = "tenant.agentAccess.access";
 
+    // AdminActivationShareEndpoints: /tenants/{tenantId}/agentActivations/{activationId}/share and
+    // /shares/resolve. A share admits people outside the tenant's access lists, so it gets the same
+    // fixed TenantAdmin-or-SysAdmin floor as the access lists. Studio adds its own owner gate.
+    public const string TenantActivationShareAccess = "tenant.activationShare.access";
+    public const string SharesResolve = "shares.resolve";
+
     // AdminOwnershipEndpoints: /tenants/{tenantId}/agents/{agentId}/ownership
     // Only GetOwnership is migrated. TransferOwnership also accepts the agent's current owner (not a
     // role), which the matrix cannot express, so it keeps its own inline check and has no matching
@@ -625,6 +631,12 @@ public static class CapabilityActions
 
         new(TenantAgentAccessAccess, [SystemRoles.TenantAdmin],
             "Manage per-agent and per-tenant agent access lists.",
+            NonDelegable: true),
+        new(TenantActivationShareAccess, [SystemRoles.TenantAdmin],
+            "View, change, or reset an activation's share link.",
+            NonDelegable: true),
+        new(SharesResolve, [SystemRoles.TenantAdmin],
+            "Resolve a share link secret for a signed-in visitor.",
             NonDelegable: true),
         new(TenantOwnershipGet, [SystemRoles.TenantAdmin],
             "View an agent's ownership and access information.",

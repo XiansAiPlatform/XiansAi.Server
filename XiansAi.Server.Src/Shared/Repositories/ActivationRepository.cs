@@ -21,6 +21,13 @@ public interface IActivationRepository
     Task CreateAsync(AgentActivation activation);
     Task<bool> UpdateAsync(string id, AgentActivation activation);
     Task<bool> DeleteAsync(string id);
+    /// <summary>
+    /// Finds the activation whose share carries this secret hash, using the sparse <c>share.secret_hash</c>
+    /// index. When <paramref name="tenantId"/> is set, only that tenant is searched.
+    /// </summary>
+    Task<AgentActivation?> GetBySecretHashAsync(string secretHash, string? tenantId);
+    /// <summary>Sets only the share field of one activation in one tenant.</summary>
+    Task<bool> UpdateShareAsync(string id, string tenantId, ActivationShare share);
 }
 
 /// <summary>Number of activations for one agent: all of them, and those currently active.</summary>
@@ -158,5 +165,34 @@ public class ActivationRepository : IActivationRepository
             var result = await _activations.DeleteOneAsync(x => x.Id == id);
             return result.DeletedCount > 0;
         }, _logger, maxRetries: 3, baseDelayMs: 100, operationName: "DeleteActivation");
+    }
+
+    public async Task<AgentActivation?> GetBySecretHashAsync(string secretHash, string? tenantId)
+    {
+        return await MongoRetryHelper.ExecuteWithRetryAsync(async () =>
+        {
+            var filter = Builders<AgentActivation>.Filter.Eq("share.secret_hash", secretHash);
+            if (!string.IsNullOrEmpty(tenantId))
+            {
+                filter &= Builders<AgentActivation>.Filter.Eq(x => x.TenantId, tenantId);
+            }
+            return await _activations.Find(filter).FirstOrDefaultAsync();
+        }, _logger, maxRetries: 3, baseDelayMs: 100, operationName: "GetActivationBySecretHash");
+    }
+
+    public async Task<bool> UpdateShareAsync(string id, string tenantId, ActivationShare share)
+    {
+        return await MongoRetryHelper.ExecuteWithRetryAsync(async () =>
+        {
+            if (!ObjectId.TryParse(id, out _))
+            {
+                return false;
+            }
+            var filter = Builders<AgentActivation>.Filter.And(
+                Builders<AgentActivation>.Filter.Eq(x => x.Id, id),
+                Builders<AgentActivation>.Filter.Eq(x => x.TenantId, tenantId));
+            var result = await _activations.UpdateOneAsync(filter, Builders<AgentActivation>.Update.Set(x => x.Share, share));
+            return result.MatchedCount > 0;
+        }, _logger, maxRetries: 3, baseDelayMs: 100, operationName: "UpdateActivationShare");
     }
 }

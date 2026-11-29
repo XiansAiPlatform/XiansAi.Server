@@ -14,6 +14,12 @@ namespace Features.AdminApi.Auth;
 /// The header is an attribution assertion, not impersonation: it is accepted only for
 /// <see cref="UserType.UserApiKey"/> callers, it does not change authorization, and a missing or
 /// invalid value is ignored so the participant id continues to fall back to the key owner.
+///
+/// Two filters read the identity without ever widening access. <see cref="ShareVisitorDenyFilter"/>
+/// denies management routes to a user with no tenant role, but only when the client opts in with
+/// <c>X-Enforce-On-Behalf-Of: true</c>; under opt-in a missing or invalid value is denied rather
+/// than ignored. <see cref="ShareSecretAdmissionFilter"/> checks the identity against a share's
+/// audience when the request carries <c>X-Share-Secret</c>.
 /// </summary>
 public static class AdminOnBehalfOfBinder
 {

@@ -74,6 +74,13 @@ public class AgentActivation : ModelValidatorBase<AgentActivation>
     [BsonElement("deactivated_at")]
     public DateTime? DeactivatedAt { get; set; }
 
+    /// <summary>
+    /// Share link for this activation. Null means sharing has never been set up, which is the same as off.
+    /// </summary>
+    [BsonElement("share")]
+    [BsonIgnoreIfNull]
+    public ActivationShare? Share { get; set; }
+
     public override AgentActivation SanitizeAndReturn()
     {
         var sanitized = new AgentActivation
@@ -90,7 +97,8 @@ public class AgentActivation : ModelValidatorBase<AgentActivation>
             WorkflowIds = this.WorkflowIds ?? new List<string>(),
             Active = this.Active,
             ActivatedAt = this.ActivatedAt,
-            DeactivatedAt = this.DeactivatedAt
+            DeactivatedAt = this.DeactivatedAt,
+            Share = this.Share
         };
 
         return sanitized;

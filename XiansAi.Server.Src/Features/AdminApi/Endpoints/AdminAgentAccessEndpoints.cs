@@ -45,6 +45,7 @@ public static class AdminAgentAccessEndpoints
             .WithTags("AdminAPI - Agent Access")
             .RequireAuthorization("AdminEndpointAuthPolicy")
             .AddEndpointFilter<TenantRouteScopeFilter>()
+            .AddEndpointFilter<ShareVisitorDenyFilter>()
             .EnforceCapabilities();
 
         levelGroup.MapGet("", async (
@@ -127,6 +128,7 @@ public static class AdminAgentAccessEndpoints
             .WithTags("AdminAPI - Agent Access")
             .RequireAuthorization("AdminEndpointAuthPolicy")
             .AddEndpointFilter<TenantRouteScopeFilter>()
+            .AddEndpointFilter<ShareVisitorDenyFilter>()
             .EnforceCapabilities();
 
         // Get the current access lists

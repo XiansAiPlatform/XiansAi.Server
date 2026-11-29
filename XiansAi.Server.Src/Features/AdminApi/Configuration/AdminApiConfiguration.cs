@@ -188,6 +188,7 @@ public static class AdminApiConfiguration
         AdminTemplateEndpoints.MapAdminTemplateEndpoints(adminApiGroup);
         AdminOwnershipEndpoints.MapAdminOwnershipEndpoints(adminApiGroup);
         AdminAgentAccessEndpoints.MapAdminAgentAccessEndpoints(adminApiGroup);
+        AdminActivationShareEndpoints.MapAdminActivationShareEndpoints(adminApiGroup);
         AdminKnowledgeEndpoints.MapAdminKnowledgeEndpoints(adminApiGroup);
         WorkflowManagementEndpoints.MapWorkflowManagementEndpoints(adminApiGroup);
         AdminMessagingEndpoints.MapAdminMessagingEndpoints(adminApiGroup);

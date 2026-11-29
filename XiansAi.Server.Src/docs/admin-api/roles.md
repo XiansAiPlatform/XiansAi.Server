@@ -41,6 +41,26 @@ The header is **attribution, not impersonation**: it does not change authorizati
 values (empty after sanitization, longer than 200 characters, or containing disallowed
 characters) are ignored and a warning is logged. Authorization still uses `LoggedInUser`.
 
+#### Opting in to deny (`X-Enforce-On-Behalf-Of`)
+
+A client may also send `X-Enforce-On-Behalf-Of: true`. Agent Studio does this for its
+signed-in users so that a visitor who only reached an agent through a share link cannot use
+the management routes. On the knowledge, schedule, activation, deployment, agent access, and
+activation share groups, `ShareVisitorDenyFilter` then looks the `X-On-Behalf-Of` value up as
+a user id or an email. It denies the request (403) when the value is missing or invalid, when
+no such user exists or the user is locked out, or when the user is neither a SysAdmin nor
+holds an approved role in the route tenant. It never grants anything the API key could not
+already do. Clients that do not send the header see no change.
+
+#### Share visits (`X-Share-Secret`)
+
+On the messaging routes a client may send `X-Share-Secret` with the secret from an activation
+share link. `ShareSecretAdmissionFilter` then requires that the secret is live for the route
+tenant and the named activation, that the activation is active, that `participantId` equals
+the `X-On-Behalf-Of` identity, and that this identity matches the share's audience. File
+downloads also require the file to belong to that identity. Any failure returns 403 before the
+handler runs. Requests without the header are unchanged.
+
 > **Key rule:** Only callers whose API key owner holds the **`SysAdmin`** or **`TenantAdmin`**
 > role can use the Admin API. Access is granted by an *explicit* role assignment only —
 > email-domain matching is intentionally **not** used to grant admin access.

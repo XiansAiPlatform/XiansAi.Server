@@ -101,7 +101,8 @@ public static class AdminKnowledgeEndpoints
         var adminKnowledgeGroup = adminApiGroup.MapGroup("/tenants/{tenantId}/knowledge")
             .WithTags("AdminAPI - Knowledge Management")
             .RequireAuthorization("AdminEndpointAuthPolicy")
-            .AddEndpointFilter<TenantRouteScopeFilter>();
+            .AddEndpointFilter<TenantRouteScopeFilter>()
+            .AddEndpointFilter<ShareVisitorDenyFilter>();
 
         // List all knowledge for a tenant (filtered by agentName, required)
         adminKnowledgeGroup.MapGet("", async (
