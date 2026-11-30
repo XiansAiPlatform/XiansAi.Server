@@ -11,8 +11,8 @@ using Xunit;
 namespace XiansAi.Server.Tests.UnitTests.Shared.Services;
 
 /// <summary>
-/// Covers sending one email per recipient: the SMTP settings are looked up once, a failed recipient
-/// doesn't stop the others, and only a few SMTP connections are open at a time.
+/// Covers sending one email per recipient: the SMTP settings are looked up once and a failed recipient
+/// doesn't stop the others.
 /// </summary>
 public class EmailServiceSendToEachTests
 {
@@ -52,7 +52,7 @@ public class EmailServiceSendToEachTests
 
         var result = await CreateService().SendToEachAsync(TenantId, recipients, Subject, Body);
 
-        Assert.Equal(new EmailBatchResult(true, 3, 0), result);
+        Assert.Equal(new EmailBatchResult(true, 3), result);
         foreach (var recipient in recipients)
         {
             _smtpSender.Verify(s => s.SendAsync(It.Is<SmtpSettings>(x => x.Host == "smtp.example.com"),
@@ -81,7 +81,7 @@ public class EmailServiceSendToEachTests
 
         var result = await CreateService().SendToEachAsync(TenantId, ["bad@example.com", "good@example.com"], Subject, Body);
 
-        Assert.Equal(new EmailBatchResult(true, 1, 1), result);
+        Assert.Equal(new EmailBatchResult(true, 1), result);
     }
 
     [Fact]
@@ -92,26 +92,6 @@ public class EmailServiceSendToEachTests
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            CreateService().SendToEachAsync(TenantId, ["a@example.com", "b@example.com"], Subject, Body, cancellationToken: cts.Token));
-    }
-
-    [Fact]
-    public async Task SendToEachAsync_KeepsAtMostMaxParallelSendsOpen()
-    {
-        var counter = new object();
-        var open = 0;
-        var maxOpen = 0;
-        _smtpSender.Setup(AnySend).Returns(async () =>
-        {
-            lock (counter) { maxOpen = Math.Max(maxOpen, ++open); }
-            await Task.Delay(20);
-            lock (counter) { open--; }
-        });
-        var recipients = Enumerable.Range(0, 20).Select(i => $"user{i}@example.com").ToList();
-
-        var result = await CreateService().SendToEachAsync(TenantId, recipients, Subject, Body);
-
-        Assert.Equal(20, result.Sent);
-        Assert.InRange(maxOpen, 2, EmailService.MaxParallelSends);
+            CreateService().SendToEachAsync(TenantId, ["a@example.com", "b@example.com"], Subject, Body, cts.Token));
     }
 }

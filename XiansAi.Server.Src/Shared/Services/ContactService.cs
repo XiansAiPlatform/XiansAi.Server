@@ -139,7 +139,8 @@ public class ContactService : IContactService
         if (subject.Length > MaxSubjectLength)
             subject = subject[..MaxSubjectLength] + "…";
 
-        var recipients = (await _repository.ListAsync(tenantId))
+        var contacts = await ListAsync(tenantId, null);
+        var recipients = (contacts.Data ?? [])
             .Select(c => c.Email)
             .Where(e => !string.IsNullOrWhiteSpace(e))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -152,7 +153,7 @@ public class ContactService : IContactService
             return ServiceResult<int>.Success(0);
         }
 
-        var result = await _emailService.SendToEachAsync(tenantId, recipients, subject, body, cancellationToken: cancellationToken);
+        var result = await _emailService.SendToEachAsync(tenantId, recipients, subject, body, cancellationToken);
         if (!result.Enabled)
         {
             _logger.LogInformation("Contact notification for tenant {TenantId} skipped: no email server is configured",

@@ -17,11 +17,11 @@ namespace XiansAi.Server.Tests.UnitTests.Shared.Services;
 public class ContactServiceNotifyAllTests
 {
     private const string TenantId = "acme";
-    private const string Subject = "[Xians] Plugin failed: pr-reviewer (org/repo)";
-    private const string Body = "A plugin run failed and did not complete.";
+    private const string Subject = "[Xians] Something needs your attention";
+    private const string Body = "An agent sent this notification to the tenant's contacts.";
 
     private static readonly Expression<Func<IEmailService, Task<EmailBatchResult>>> SendToEach = e =>
-        e.SendToEachAsync(It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>());
+        e.SendToEachAsync(It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>());
 
     private readonly Mock<IContactRepository> _contacts = new();
     private readonly Mock<IEmailService> _emailService = new();
@@ -29,7 +29,7 @@ public class ContactServiceNotifyAllTests
     public ContactServiceNotifyAllTests()
     {
         _emailService.Setup(SendToEach)
-            .ReturnsAsync((string? _, IReadOnlyCollection<string> to, string _, string _, bool _, CancellationToken _) => new EmailBatchResult(true, to.Count, 0));
+            .ReturnsAsync((string? _, IReadOnlyCollection<string> to, string _, string _, CancellationToken _) => new EmailBatchResult(true, to.Count));
     }
 
     private ContactService CreateService() => new(
@@ -61,7 +61,7 @@ public class ContactServiceNotifyAllTests
         Assert.Equal(2, result.Data);
         _emailService.Verify(e => e.SendToEachAsync(TenantId,
             It.Is<IReadOnlyCollection<string>>(to => to.SequenceEqual(new[] { "a@example.com", "b@example.com" })),
-            Subject, Body, false, cts.Token), Times.Once);
+            Subject, Body, cts.Token), Times.Once);
     }
 
     [Fact]
@@ -91,7 +91,7 @@ public class ContactServiceNotifyAllTests
     public async Task NotifyAllAsync_AllRecipientsFail_ReturnsError()
     {
         SetupContacts("a@example.com");
-        SetupSend(new EmailBatchResult(true, 0, 1));
+        SetupSend(new EmailBatchResult(true, 0));
 
         var result = await CreateService().NotifyAllAsync(TenantId, Subject, Body);
 
@@ -106,7 +106,7 @@ public class ContactServiceNotifyAllTests
         await CreateService().NotifyAllAsync(TenantId, "Plugin failed\r\nBcc: x@evil.com", Body);
 
         _emailService.Verify(e => e.SendToEachAsync(TenantId, It.IsAny<IReadOnlyCollection<string>>(),
-            It.Is<string>(s => !s.Contains('\r') && !s.Contains('\n')), Body, false, It.IsAny<CancellationToken>()), Times.Once);
+            It.Is<string>(s => !s.Contains('\r') && !s.Contains('\n')), Body, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
