@@ -384,7 +384,8 @@ public class ActivationShareService : IActivationShareService
             }
             catch (Exception ex)
             {
-                // A changed key must not lock the owner out; a reset issues a readable secret.
+                // Any decrypt failure, from any ISecureEncryptionService, must not lock the owner out;
+                // a reset issues a readable secret.
                 _logger.LogWarning(ex, "Share secret for activation {ActivationId} could not be decrypted", activation.Id);
             }
         }

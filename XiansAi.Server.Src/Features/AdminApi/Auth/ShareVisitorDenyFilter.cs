@@ -12,6 +12,19 @@ namespace Features.AdminApi.Auth;
 /// denies the request unless the <c>X-On-Behalf-Of</c> user is a SysAdmin or holds an approved role
 /// in the route tenant. It never grants anything, and clients that do not opt in are unchanged,
 /// because for them <c>X-On-Behalf-Of</c> stays an attribution label.
+/// <para>
+/// Groups deliberately left without it, so a new group must be placed in one of these lists:
+/// messaging, because a share visitor uses it and <see cref="ShareSecretAdmissionFilter"/> guards it;
+/// routes with no tenant in the path (<c>/users</c>, <c>/tenants</c>, <c>/participants</c>,
+/// <c>/shares/resolve</c>, <c>/platform/audit-logs</c>, bootstrap, templates, secrets, integration
+/// metadata, admin console), because the
+/// filter denies a request it cannot place in a tenant and Studio calls some of them for every
+/// signed-in user; and the tenant groups that are not settings of an activation or its agent
+/// (users, contacts, API keys and certificates, tenant SMTP, Temporal and OIDC config, webhooks and
+/// integrations, audit logs, logs, stats, metrics, data, feedback, tasks, workflows, worker
+/// deployments, heartbeat). Those are outside AC7 of #179, and a share-only visitor never reaches
+/// them through Studio, whose tenant routes require a membership.
+/// </para>
 /// </summary>
 public class ShareVisitorDenyFilter : IEndpointFilter
 {

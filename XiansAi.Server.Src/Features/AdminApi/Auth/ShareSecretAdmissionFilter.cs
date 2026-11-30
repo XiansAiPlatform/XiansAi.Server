@@ -46,6 +46,8 @@ public class ShareSecretAdmissionFilter : IEndpointFilter
         var logger = http.RequestServices.GetRequiredService<ILogger<ShareSecretAdmissionFilter>>();
 
         var tenantId = http.Request.RouteValues["tenantId"]?.ToString();
+        // Lowercased the way the messaging handlers lowercase participantId, because file ownership
+        // compares the stored participant id ordinally. Audience checks downstream ignore case anyway.
         var visitor = tenantContext.OnBehalfOf?.ToLowerInvariant();
         if (string.IsNullOrEmpty(tenantId) || string.IsNullOrEmpty(visitor))
         {
@@ -67,7 +69,11 @@ public class ShareSecretAdmissionFilter : IEndpointFilter
             }
             var fileStorage = http.RequestServices.GetRequiredService<IMessageFileStorage>();
             var owned = await fileStorage.ResolveReferenceAsync(tenantId, visitor, fileId, http.RequestAborted);
-            return owned == null ? Deny(logger, tenantId, "file is not the visitor's") : await next(context);
+            if (owned == null)
+            {
+                return Deny(logger, tenantId, "file is not the visitor's");
+            }
+            return await next(context);
         }
         if (endpointName == null || !ShareVisitEndpoints.Contains(endpointName))
         {

@@ -28,9 +28,10 @@ The platform side of share links: an activation can carry a share (audience, dom
 | Existing health-check tests | `dotnet test --filter "FullyQualifiedName~HealthCheck&FullyQualifiedName~Integration"` | 22 passed after adding the deny filter to those groups |
 | Temporal tests | not run | Need a Temporal server. No workflow or activity code changed |
 | Full suite after the shutdown fix | not re-run | The two failures above came from the double stop, now covered by unit tests, and both classes pass. A full run takes about 35 minutes |
+| PR review round 1 fixes, 2026-11-30 | `dotnet build XiansAi.Server.Tests`, then `dotnet test --filter "FullyQualifiedName~ActivationShareServiceTests\|FullyQualifiedName~ShareFiltersTests\|FullyQualifiedName~AdminActivationShareEndpointsTests"` | Build succeeded, 86 passed. A first run with a narrowed decrypt catch failed `Get_WhenSecretCannotBeDecrypted_ReturnsViewWithoutSecret`, so the catch stays broad (see `pr-review.md`) |
 | Cross-repo manual run | not run yet | Studio against this branch, end to end, is still to do before merge |
 
-Diff shown to the developer on: 2026-11-28
+Diff shown to the developer on: 2026-11-28, and the PR review round 1 diff on 2026-11-30
 
 ## Review rounds
 <!-- Each review appends a round here; earlier rounds are never rewritten. The lenses are printed by `xians-dlc lenses`.
@@ -110,41 +111,17 @@ One behaviour change: when the router is disposed without being stopped, for exa
 <!-- Signing this gate is the developer's consent to exactly this. The agent stages these files, commits with this
      message, pushes the branch and opens or updates the PR with this title and body. Each file in backticks, one
      per bullet; a folder ends with "/"; a bullet starting "Excluded" lists what stays out. -->
-**Commit message:** `feat: share an activation as a link, with share-secret admission and opt-in deny #179`
+The first hand-off was committed as `3575abe9` and opened as [XiansAi.Server#702](https://github.com/XiansAiPlatform/XiansAi.Server/pull/702). This hand-off adds the PR review round 1 fixes from `pr-review.md` on the same branch and updates that PR.
+
+**Commit message:** `fix: answer PR review round 1 for share links #179`
 
 **Files:**
-- `XiansAi.Server.Src/Features/AdminApi/Auth/AdminOnBehalfOfBinder.cs`
-- `XiansAi.Server.Src/Features/AdminApi/Auth/CapabilityActions.cs`
 - `XiansAi.Server.Src/Features/AdminApi/Auth/ShareSecretAdmissionFilter.cs`
 - `XiansAi.Server.Src/Features/AdminApi/Auth/ShareVisitorDenyFilter.cs`
 - `XiansAi.Server.Src/Features/AdminApi/Configuration/AdminApiConfiguration.cs`
-- `XiansAi.Server.Src/Features/AdminApi/Endpoints/AdminActivationShareEndpoints.cs`
-- `XiansAi.Server.Src/Features/AdminApi/Endpoints/AdminAgentAccessEndpoints.cs`
-- `XiansAi.Server.Src/Features/AdminApi/Endpoints/AdminAgentActivationEndpoints.cs`
-- `XiansAi.Server.Src/Features/AdminApi/Endpoints/AdminAgentDeploymentEndpoints.cs`
-- `XiansAi.Server.Src/Features/AdminApi/Endpoints/AdminHealthCheckEndpoints.cs`
-- `XiansAi.Server.Src/Features/AdminApi/Endpoints/AdminKnowledgeEndpoints.cs`
-- `XiansAi.Server.Src/Features/AdminApi/Endpoints/AdminMessagingEndpoints.cs`
-- `XiansAi.Server.Src/Features/AdminApi/Endpoints/AdminOwnershipEndpoints.cs`
-- `XiansAi.Server.Src/Features/AdminApi/Endpoints/AdminScheduleEndpoints.cs`
-- `XiansAi.Server.Src/Features/AppsApi/Services/AppMessageRouterService.cs`
-- `XiansAi.Server.Src/Features/AdminApi/README.md`
-- `XiansAi.Server.Src/Shared/Configuration/SharedConfiguration.cs`
-- `XiansAi.Server.Src/Shared/Data/Models/ActivationShare.cs`
-- `XiansAi.Server.Src/Shared/Data/Models/AgentActivation.cs`
-- `XiansAi.Server.Src/Shared/Data/Models/DomainEventTypes.cs`
-- `XiansAi.Server.Src/Shared/Repositories/ActivationRepository.cs`
 - `XiansAi.Server.Src/Shared/Services/ActivationShareService.cs`
-- `XiansAi.Server.Src/Shared/Services/BackgroundTaskService.cs`
-- `XiansAi.Server.Src/docs/admin-api/roles.md`
-- `XiansAi.Server.Src/mongodb-indexes.yaml`
 - `XiansAi.Server.Tests/IntegrationTests/AdminApi/AdminActivationShareEndpointsTests.cs`
-- `XiansAi.Server.Tests/TestUtils/XiansAiWebApplicationFactory.cs`
-- `XiansAi.Server.Tests/UnitTests/Features/AdminApi/Auth/ShareFiltersTests.cs`
-- `XiansAi.Server.Tests/UnitTests/Features/AppsApi/AppMessageRouterServiceTests.cs`
 - `XiansAi.Server.Tests/UnitTests/Shared/Services/ActivationShareServiceTests.cs`
-- `XiansAi.Server.Tests/UnitTests/Shared/Services/BackgroundTaskServiceShutdownTests.cs`
-- `docs/design/179-activation-share.md`
 - `docs/work-item-log/179/`
 
 **PR title:** `feat: share an activation as a link #179`

@@ -29,7 +29,7 @@ public class AdminActivationShareEndpointsTests : AdminApiIntegrationTestBase
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method, string uri, object? body = null, IDictionary<string, string>? headers = null)
     {
-        var request = new HttpRequestMessage(method, uri);
+        using var request = new HttpRequestMessage(method, uri);
         if (body != null)
         {
             request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");

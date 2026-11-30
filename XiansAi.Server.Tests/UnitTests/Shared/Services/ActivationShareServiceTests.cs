@@ -27,7 +27,7 @@ public class ActivationShareServiceTests
     private readonly Mock<IAgentRepository> _agents = new();
     private readonly Mock<ISecureEncryptionService> _encryption = new();
     private readonly ActivationShareService _service;
-    private AgentActivation _activation;
+    private readonly AgentActivation _activation;
 
     public ActivationShareServiceTests()
     {
@@ -220,8 +220,12 @@ public class ActivationShareServiceTests
         Assert.Equal(admitted, (await _service.ResolveAsync(secret, Visitor, null)).IsSuccess);
     }
 
-    [Fact]
-    public async Task ExistingAccessAudience_AdmitsUserOnAgentReadList()
+    [Theory]
+    [InlineData("read", "user-1")]
+    [InlineData("write", "user-1")]
+    [InlineData("owner", "user-1")]
+    [InlineData("read", Visitor)]
+    public async Task ExistingAccessAudience_AdmitsUserOnAgentAccessList(string list, string entry)
     {
         var secret = await EnableAsync(ActivationShareAudience.ExistingAccess);
         _users.Setup(x => x.GetByUserIdOrEmailAsync(Visitor)).ReturnsAsync(new User { UserId = "user-1", Email = Visitor });
@@ -231,10 +235,29 @@ public class ActivationShareServiceTests
             Name = AgentName,
             Tenant = TenantId,
             CreatedBy = "owner",
-            ReadAccess = ["user-1"]
+            ReadAccess = list == "read" ? [entry] : [],
+            WriteAccess = list == "write" ? [entry] : [],
+            OwnerAccess = list == "owner" ? [entry] : []
         });
 
         Assert.True((await _service.ResolveAsync(secret, Visitor, null)).IsSuccess);
+    }
+
+    [Fact]
+    public async Task ExistingAccessAudience_DeniesUserOnNoAgentAccessList()
+    {
+        var secret = await EnableAsync(ActivationShareAudience.ExistingAccess);
+        _users.Setup(x => x.GetByUserIdOrEmailAsync(Visitor)).ReturnsAsync(new User { UserId = "user-1", Email = Visitor });
+        _agents.Setup(x => x.GetByNameInternalAsync(AgentName, TenantId)).ReturnsAsync(new Agent
+        {
+            Id = "agent-1",
+            Name = AgentName,
+            Tenant = TenantId,
+            CreatedBy = "owner",
+            ReadAccess = ["someone-else"]
+        });
+
+        Assert.False((await _service.ResolveAsync(secret, Visitor, null)).IsSuccess);
     }
 
     [Fact]
