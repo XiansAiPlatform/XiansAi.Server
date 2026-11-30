@@ -1,11 +1,10 @@
 # Security Scanning
 
-The server image is scanned for vulnerabilities in two places:
+The server image is scanned for vulnerabilities with:
 
 | Scanner | Where | Data source |
 |---|---|---|
 | **Trivy** | GitHub Actions (`.github/workflows/trivy.yml`) and locally | Public advisories (GitHub Advisory DB, NVD, OS vendor feeds) |
-| **Aikido** | Downstream, on the ACP images in `superoffice.azurecr.io` | Public advisories **plus** Aikido's own "Pre-CVE" advisories (`AIKIDO-YYYY-NNNNN`) |
 
 Trivy is the early gate in this repository. Aikido remains the source of truth for the
 deployed images: its `AIKIDO-*` advisories are not in public feeds, so Trivy (and
