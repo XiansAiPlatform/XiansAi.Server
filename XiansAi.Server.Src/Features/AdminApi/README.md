@@ -311,7 +311,7 @@ Enable debug logging during development to see detailed request/response informa
 3. **Rate Limiting**: AdminAPI is subject to global rate limiting policies
 4. **HTTPS**: Always use HTTPS in production
 5. **Tenant Isolation**: Some endpoints require `X-Tenant-Id` header for tenant-scoped operations
-6. **UI-user attribution**: `X-On-Behalf-Of` is an assertion by a trusted API-key holder, not verified end-user authentication. Treat Admin API keys as backend credentials.
+6. **UI-user attribution**: `X-On-Behalf-Of` is an assertion by a trusted API-key holder, not verified end-user authentication. Treat Admin API keys as backend credentials. A client can opt in with `X-Enforce-On-Behalf-Of: true` so that the identity can deny management routes, and messaging routes accept `X-Share-Secret` for share visits. Both are described in `docs/admin-api/roles.md`.
 7. **Debug Logging**: Only enable debug logging when actively troubleshooting; disable in production
 
 ## Related Documentation

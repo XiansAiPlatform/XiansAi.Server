@@ -158,6 +158,9 @@ public static class DomainEventTypes
     /// <summary>An agent activation was deleted.</summary>
     public const string ActivationDeleted = "activation.deleted";
 
+    /// <summary>An activation's share link was turned on, changed, reset, or turned off.</summary>
+    public const string ActivationShareChanged = "activation.share.changed";
+
     // ----- Health checks -----
     // Only for changes to checks. Run results don't create events.
 
@@ -285,6 +288,7 @@ public static class DomainEventTypes
         ActivationActivated => "An agent activation was activated and its workflows started.",
         ActivationDeactivated => "An agent activation was deactivated.",
         ActivationDeleted => "An agent activation was deleted.",
+        ActivationShareChanged => "An agent activation's share link was turned on, changed, reset, or turned off.",
         HealthCheckCreated => "An automated health check was attached to an agent activation.",
         HealthCheckUpdated => "An automated health check was updated.",
         HealthCheckDeleted => "An automated health check and its run history were deleted.",

@@ -355,6 +355,7 @@ public static class AdminMessagingEndpoints
             .RequireAuthorization("AdminEndpointAuthPolicy")
             .AddEndpointFilter<TenantRouteScopeFilter>()
             .AddEndpointFilter<RequireApiKeyFilter>()
+            .AddEndpointFilter<ShareSecretAdmissionFilter>()
             .EnforceCapabilities();
 
         // Server-Sent Events endpoint for real-time message streaming

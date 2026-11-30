@@ -232,6 +232,7 @@ public static class SharedConfiguration
         builder.Services.AddScoped<IContactRepository, ContactRepository>();
         builder.Services.AddSingleton<IAsyncResultCache, AsyncResultCache>();
         builder.Services.AddScoped<IActivationValidationService, ActivationValidationService>();
+        builder.Services.AddScoped<IActivationShareService, ActivationShareService>();
 
         // Register Utility services
         builder.Services.AddScoped<IJwtClaimsExtractor, JwtClaimsExtractor>();

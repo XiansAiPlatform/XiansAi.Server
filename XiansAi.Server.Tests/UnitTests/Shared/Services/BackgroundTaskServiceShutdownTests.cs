@@ -90,4 +90,34 @@ public class BackgroundTaskServiceShutdownTests
         Assert.False(ran);
         Assert.False(service.HasPendingTasks);
     }
+
+    // Under WebApplicationFactory, Program's RunAsync and the factory both stop the host,
+    // so one stop can dispose the service before the other reaches StoppedAsync.
+    [Fact]
+    public async Task StoppedAsync_DrainTimeout_AfterDispose_DoesNotThrow()
+    {
+        var service = CreateService(TimeSpan.FromMilliseconds(50));
+        await service.StartAsync(CancellationToken.None);
+        var blocker = new TaskCompletionSource();
+        service.QueueDatabaseOperation(() => blocker.Task);
+
+        service.Dispose();
+        await service.StoppedAsync(CancellationToken.None);
+
+        blocker.SetResult();
+    }
+
+    [Fact]
+    public async Task WaitForCompletionAsync_AfterDispose_DoesNotThrow()
+    {
+        var service = CreateService(TimeSpan.FromMilliseconds(50));
+        await service.StartAsync(CancellationToken.None);
+        var blocker = new TaskCompletionSource();
+        service.QueueDatabaseOperation(() => blocker.Task);
+
+        service.Dispose();
+        await service.WaitForCompletionAsync(TimeSpan.FromMilliseconds(50));
+
+        blocker.SetResult();
+    }
 }

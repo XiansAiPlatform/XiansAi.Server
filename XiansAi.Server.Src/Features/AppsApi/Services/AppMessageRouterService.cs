@@ -20,6 +20,8 @@ public class AppMessageRouterService : BackgroundService
     private readonly ILogger<AppMessageRouterService> _logger;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IMessageEventPublisher _messageEventPublisher;
+    // Never disposed. A host can call StopAsync again after Dispose, and this source has no
+    // timer, link or wait handle to release, so cancelling it must stay safe at any time.
     private readonly CancellationTokenSource _routingCts = new();
 
     public AppMessageRouterService(
@@ -55,7 +57,7 @@ public class AppMessageRouterService : BackgroundService
     public override void Dispose()
     {
         _messageEventPublisher.MessageReceived -= HandleMessageReceivedAsync;
-        _routingCts.Dispose();
+        _routingCts.Cancel();
         base.Dispose();
         GC.SuppressFinalize(this);
     }

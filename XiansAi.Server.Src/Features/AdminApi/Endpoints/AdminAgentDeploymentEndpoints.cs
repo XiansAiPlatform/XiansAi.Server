@@ -23,6 +23,7 @@ public static class AdminAgentDeploymentEndpoints
             .WithTags("AdminAPI - Agent Deployment")
             .RequireAuthorization("AdminEndpointAuthPolicy")
             .AddEndpointFilter<TenantRouteScopeFilter>()
+            .AddEndpointFilter<ShareVisitorDenyFilter>()
             .EnforceCapabilities();
 
         // List Agent deployments

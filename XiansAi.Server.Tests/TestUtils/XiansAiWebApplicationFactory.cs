@@ -201,6 +201,8 @@ public class XiansAiWebApplicationFactory : WebApplicationFactory<Program>
             // from AdminEndpointAuthenticationHandler would be lost and every route gated by
             // RequireApiKeyFilter would incorrectly look like a keyless caller.
             mockTenantContext.SetupProperty<string?>(x => x.Authorization, null);
+            // Tracked for the same reason: the share filters read back what AdminOnBehalfOfBinder wrote.
+            mockTenantContext.SetupProperty<string?>(x => x.OnBehalfOf, null);
             if (_temporalFixture != null)
             {
                 mockTenantContext

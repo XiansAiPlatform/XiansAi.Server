@@ -24,6 +24,7 @@ public static class AdminScheduleEndpoints
             .WithTags("AdminAPI - Schedules")
             .RequireAuthorization("AdminEndpointAuthPolicy")
             .AddEndpointFilter<TenantRouteScopeFilter>()
+            .AddEndpointFilter<ShareVisitorDenyFilter>()
             .EnforceCapabilities();
 
         // List all schedules for the agent (with optional filtering)
