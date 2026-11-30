@@ -27,3 +27,7 @@ The developer asked: "check the review comments posted on github for both prs an
 Six are fixed: the test request is disposed, a test field is readonly, the file download branch uses an explicit `if`, a comment says why the admission filter lowercases the visitor, the existing-access tests cover the read, write and owner lists, and the deny filter's summary now names every Admin API group left without it and why (W1, option b). Four wait for the developer, including the decrypt catch below: S1 (make `X-On-Behalf-Of` mandatory on resolve) would change the resolve contract, so it is proposed as a decline or a change request; S4 is already the case; S6 is deferred.
 
 Narrowing the generic decrypt catch was tried and failed `Get_WhenSecretCannotBeDecrypted_ReturnsViewWithoutSecret`, because any decrypt failure must leave the owner able to reset the share. The catch stays broad, with a clearer comment, and that thread is proposed as a decline. The 86 share tests pass.
+
+## 2026-11-30 08:28 Review round 1 shipped
+
+The ship sign-off covered the review round 1 fixes. They are committed as ffae8d40, pushed, and XiansAi.Server#702 is updated. All ten review threads are replied to with the reasons recorded in pr-review.md and resolved.
