@@ -27,6 +27,8 @@ public class BackgroundTaskService : BackgroundService, IBackgroundTaskService, 
     private readonly Channel<Func<Task>> _workItems;
     private readonly ILogger<BackgroundTaskService> _logger;
     private readonly TimeSpan _drainTimeout;
+    // _abandonDrain and _completionSemaphore are never disposed. A host can stop this service
+    // again after disposing it, and neither holds a timer, link or wait handle to release.
     private readonly CancellationTokenSource _abandonDrain = new();
     private int _pendingTaskCount = 0;
     private readonly SemaphoreSlim _completionSemaphore = new SemaphoreSlim(1, 1);
@@ -205,12 +207,5 @@ public class BackgroundTaskService : BackgroundService, IBackgroundTaskService, 
 
         // Normal stop: signal the loop to end and wait for it.
         await base.StopAsync(cancellationToken);
-    }
-
-    public override void Dispose()
-    {
-        _abandonDrain.Dispose();
-        _completionSemaphore.Dispose();
-        base.Dispose();
     }
 }

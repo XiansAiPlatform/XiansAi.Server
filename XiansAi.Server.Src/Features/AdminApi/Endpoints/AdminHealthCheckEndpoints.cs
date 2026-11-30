@@ -22,6 +22,7 @@ public static class AdminHealthCheckEndpoints
             .WithTags("AdminAPI - Health Checks")
             .RequireAuthorization("AdminEndpointAuthPolicy")
             .AddEndpointFilter<TenantRouteScopeFilter>()
+            .AddEndpointFilter<ShareVisitorDenyFilter>()
             .EnforceCapabilities();
 
         checkGroup.MapGet("", async (
@@ -196,6 +197,7 @@ public static class AdminHealthCheckEndpoints
             .WithTags("AdminAPI - Health Checks")
             .RequireAuthorization("AdminEndpointAuthPolicy")
             .AddEndpointFilter<TenantRouteScopeFilter>()
+            .AddEndpointFilter<ShareVisitorDenyFilter>()
             .EnforceCapabilities();
 
         tenantGroup.MapGet("", async (

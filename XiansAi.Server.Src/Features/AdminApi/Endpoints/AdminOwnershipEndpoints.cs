@@ -38,7 +38,8 @@ public static class AdminOwnershipEndpoints
         var adminOwnershipGroup = adminApiGroup.MapGroup("/tenants/{tenantId}/agents/{agentId}/ownership")
             .WithTags("AdminAPI - Agent Ownership")
             .RequireAuthorization("AdminEndpointAuthPolicy")
-            .AddEndpointFilter<TenantRouteScopeFilter>();
+            .AddEndpointFilter<TenantRouteScopeFilter>()
+            .AddEndpointFilter<ShareVisitorDenyFilter>();
 
         // Get Ownership Information
         adminOwnershipGroup.MapGet("", async (

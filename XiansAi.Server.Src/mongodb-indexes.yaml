@@ -600,6 +600,11 @@ activations:
       tenant_id: asc
       created_at: desc
     background: true
+  - name: share_secret_hash_1
+    keys:
+      share.secret_hash: asc
+    sparse: true
+    background: true
 
 app_integrations:
   - name: idx_tenant_id
