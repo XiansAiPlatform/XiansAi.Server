@@ -12,7 +12,7 @@ dotnet test --filter "FullyQualifiedName~AdminApiTemporal"
 
 [`run-suite.sh`](../../../XiansAi.Server.Tests/run-suite.sh) runs this collection only after the smoke gate passes, split across `TEMPORAL_SHARDS` processes (default 2). One process is still the command above.
 
-The Echo / Knowledge / Knowledge list / Knowledge SDK / Secret Vault / Secret Vault user scope / Secret Vault SDK / Document DB / Document DB SDK / Document context / Webhooks / Webhook SDK / Webhook context / Files / Workflow files / Custom workflow / Child workflows / Workflow handle / Schedules / Schedule SDK / Schedule create / HITL / HITL SDK / HITL conversation / HITL last task / Cross-agent / Activations SDK / Metrics / Logging / Messaging SDK / Tenant-scoped / Tenant Temporal Xians.Lib cycles are documented separately: [Lib agent workflows](./lib-agent-workflows.md).
+The Echo / Knowledge / Knowledge list / Knowledge SDK / Secret Vault / Secret Vault user scope / Secret Vault SDK / Document DB / Document DB SDK / Document metadata / Document context / Webhooks / Webhook SDK / Webhook context / Files / Workflow files / Custom workflow / Child workflows / Workflow handle / Schedules / Schedule SDK / Schedule create / HITL / HITL SDK / HITL conversation / HITL last task / Cross-agent / Activations SDK / Metrics / Logging / Messaging SDK / Tenant-scoped / Tenant Temporal Xians.Lib cycles are documented separately: [Lib agent workflows](./lib-agent-workflows.md).
 
 ### Temporal CLI
 
@@ -45,7 +45,7 @@ Two ways a workflow actually runs:
 | Mechanism | When to use | Types |
 | --- | --- | --- |
 | In-process stub | Admin HTTP against a known workflow type without the SDK | [`StubAgentWorkflow`](../../../XiansAi.Server.Tests/TestUtils/StubAgentWorkflow.cs), [`StubReplyActivities`](../../../XiansAi.Server.Tests/TestUtils/StubReplyActivities.cs), [`TemporalTestWorker`](../../../XiansAi.Server.Tests/TestUtils/TemporalTestWorker.cs) |
-| Xians.Lib (Echo, Knowledge, Knowledge list, Knowledge SDK, Secret Vault, Secret Vault SDK, Document DB, Document DB SDK, Document context, Webhooks, Webhook SDK, Webhook context, Files, Workflow files, Custom workflows, Child workflows, Workflow handle, Schedules, Schedule SDK, Schedule create, HITL, HITL SDK, HITL conversation, HITL last task, Cross-agent, Activations SDK, Metrics, Logging, Messaging SDK, Tenant-scoped, Tenant Temporal) | Full system-template (or tenant-scoped) lifecycle the way production agents are authored | [Lib agent workflows](./lib-agent-workflows.md) |
+| Xians.Lib (Echo, Knowledge, Knowledge list, Knowledge SDK, Secret Vault, Secret Vault SDK, Document DB, Document DB SDK, Document metadata, Document context, Webhooks, Webhook SDK, Webhook context, Files, Workflow files, Custom workflows, Child workflows, Workflow handle, Schedules, Schedule SDK, Schedule create, HITL, HITL SDK, HITL conversation, HITL last task, Cross-agent, Activations SDK, Metrics, Logging, Messaging SDK, Tenant-scoped, Tenant Temporal) | Full system-template (or tenant-scoped) lifecycle the way production agents are authored | [Lib agent workflows](./lib-agent-workflows.md) |
 
 The stub worker listens on a tenant queue `{tenantId}:{workflowType}`. Start it with `StartWorkerAsync(ChatTaskQueue(tenantId, flow.WorkflowType))` from the Temporal base class.
 
@@ -114,6 +114,10 @@ System Document DB agent authored with Xians.Lib. Chat saves Type+Key JSON (`Sav
 ### `AdminApiTemporalDocumentDbSdkAgentLifecycleTests`
 
 System Document DB agent authored with Xians.Lib. Chat `"run"` calls `QueryAsync` / `GetAsync(id)` / `ExistsAsync` / `UpdateAsync` / `DeleteAsync` / `DeleteManyAsync`. A leftover save plus another participant `"query leftover"` proves Query auto-scope. Save/GetByKey and Admin CRUD stay on the Document DB cycle. Same host: [Lib agent workflows](./lib-agent-workflows.md).
+
+### `AdminApiTemporalDocumentDbMetadataAgentLifecycleTests`
+
+System Document DB agent authored with Xians.Lib. Chat `"run"` saves two memories tagged `agentMemoryScope` and queries with that string metadata filter. An unfiltered query still finds both. Same host: [Lib agent workflows](./lib-agent-workflows.md).
 
 ### `AdminApiTemporalDocumentDbContextAgentLifecycleTests`
 

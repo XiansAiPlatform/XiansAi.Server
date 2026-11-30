@@ -277,11 +277,12 @@ public class DocumentRepository : IDocumentRepository
         {
             foreach (var kvp in queryFilter.MetadataFilters)
             {
-                // Convert JsonElement to BsonValue if needed
-                var filterValue = kvp.Value is JsonElement jsonElement
+                // Typed as BsonValue. An object here makes the driver write a _t/_v wrapper,
+                // so a string tag matches nothing.
+                BsonValue filterValue = kvp.Value is JsonElement jsonElement
                     ? ConvertJsonElementToBsonValue(jsonElement)
-                    : kvp.Value;
-                
+                    : BsonValue.Create(kvp.Value);
+
                 filter &= builder.Eq($"metadata.{kvp.Key}", filterValue);
             }
         }
