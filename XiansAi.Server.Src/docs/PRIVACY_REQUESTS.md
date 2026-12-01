@@ -16,6 +16,8 @@ Everything is off unless `Privacy:Enabled` is `true`.
 | `IPrivacyRequestRepository` | Creates, lists, cancels, claims, updates and closes requests |
 | `IPrivacySubjectResolver` | Turns one identifier into every identifier of the person within a scope |
 | `IPersonalDataContributor` | Contract for exporting and erasing one data area |
+| `MongoPersonalDataContributor` | Exports and erases one MongoDB data area, with the discovery filters |
+| `IPrivacyFieldDecryptor` | Decrypts message text and webhook headers for export |
 | `IPersonalDataSource` | Counts a person's records in one data area |
 | `IPersonalDataDiscovery` | Lists every data source holding a person's data, with record counts |
 | `IExportWriter` | Contract for writing export entries (JSON and files) |
@@ -36,7 +38,8 @@ Settings live under the `Privacy` section. Environment variables use `__` in pla
 | `Privacy:MaxAttempts` | `10` | Attempts allowed for an erasure before it is marked `Failed`. |
 
 When enabled, `IPseudonymiser` (singleton), `IPrivacyRequestRepository`, `IPrivacySubjectResolver`,
-`IPersonalDataDiscovery` and `IPrivacyExporter` (scoped) are registered by `SharedServices.AddPrivacyServices`.
+`IPersonalDataDiscovery`, `IPrivacyExporter`, `IPrivacyFieldDecryptor` and one `IPersonalDataContributor` per
+MongoDB data area (scoped) are registered by `SharedServices.AddPrivacyServices`.
 
 ### Startup checks
 
@@ -194,7 +197,61 @@ the filter for every collection. Filters are built with `PrivacyFilters`:
 
 To add a data source, add a collection to `MongoPersonalDataSources` or register another `IPersonalDataSource`
 (such as one for Temporal) in `AddPrivacyServices`. Discovery only uses the interface, so nothing else changes.
-Add the store to the record of processing below.
+Add the store to the record of processing below, and give the collection rules in `MongoPersonalDataContributors`.
+
+## MongoDB contributors
+
+Every data area in `MongoPersonalDataSources` has a `MongoPersonalDataContributor` with the same `Name`. It uses
+the area's filters, so export and erasure reach exactly what discovery counts. `Order` follows the list of areas,
+so `conversations` runs first and `account` last. Rules per collection are in `MongoPersonalDataContributors.Rules`;
+a test fails if an area or collection has none.
+
+### Export
+
+Each collection's documents are written as `<area>/<collection>/0001.json`, `0002.json`, ..., up to 500 documents
+per file, sorted by `_id`. Collections with no records write nothing.
+
+| Shape | Collections | What is exported |
+|---|---|---|
+| Full | Most collections | The whole document |
+| Message text | `conversation_message` | The whole document, with `text` decrypted (text that isn't encrypted is kept as is) |
+| Webhook incoming | `webhook_incomings` | The whole document, with headers decrypted and credential headers (`Authorization`, `Cookie`, ...) shown as `***` |
+| Without secrets | `api_keys`, `secret_vault`, `user_invitations` | The whole document without `hashed_key` / `encrypted_value` / the invitation `token`. Secret values are never exported |
+| Reference | All `ownership` collections | Only `_id`, `name`, tenant and dates, plus the person's own values in `created_by`, `updated_by`, `reverted_by`, `participant_id` and the access lists. Other people's IDs and settings are left out |
+| Account | `users` | The whole account. A request limited to some tenants shows only the memberships (`tenant_roles`) in those tenants |
+
+**Other participants' messages.** A thread belongs to its participant, but other people can write in it. The export
+of `conversation_message` holds only messages whose `participant_id` is the person or empty (agent replies), and
+`message_feedback` only feedback whose `participant_id` or `submitted_by` is the person, or with no participant.
+Erasure still deletes the whole thread.
+
+### Erasure
+
+Collections are erased in reverse order, so dependents go first: feedback and messages before their threads.
+Each filter is built just before its step. Every step is idempotent: an erased record no longer matches the
+discovery filter, so a retried request only finds what is left, and discovery counts zero afterwards.
+
+| Action | Collections |
+|---|---|
+| Delete | `conversations`, `invitations`, `documents`, `activity-and-logs`, `webhooks` (incoming calls and deliveries, pending ones included), `api_keys`, `certificates` |
+| Delete with secret values | `secret_vault`: each value is removed from the secret store (`ISecretStoreProvider`) before the record |
+| Delete and unlink | `contacts`: each contact's `_id` is removed from `agent_health_checks.notify_contact_ids` before the contact is deleted |
+| Anonymise | `usage_metrics` (`participant_id`), `audit_logs` (`participant_id`, `logged_in_user`) and every `ownership` collection. The record is kept; where a field names the person it becomes `erased-user`, and the person is removed from `owner_access`, `read_access` and `write_access`. Tenant records are never deleted |
+| Delete with account | `users`: deleted only when the request sets `include_account`. Otherwise the account and its memberships are kept, with a note on the result |
+
+Agreed with the team (2026-12-01): usage metrics and the audit trail are kept anonymised rather than deleted, so
+totals and the history of tenant changes stay intact, and webhook deliveries are deleted because their payload
+describes what the person did.
+
+Limits:
+
+- An agent whose only owner was the person has no owner left after erasure. A tenant admin must assign one.
+- API keys whose `participant_id` is the person authenticate as the person, so they are deleted. An integration
+  that used such a key stops working and needs a new key.
+- Deleting the account removes the `users` record only. The person's login at the identity provider (such as
+  Keycloak or Auth0) is not removed by the server.
+- An activation whose `participant_id` was the person keeps running with `erased-user` as its participant.
+- Free text, such as audit `details`, is not searched, so names typed into it stay (see [Record of processing](#record-of-processing)).
 
 ## Export format
 
@@ -323,6 +380,8 @@ Rules that apply across the table:
 | Discovery | `Shared/Services/Privacy/PersonalDataDiscovery.cs` |
 | MongoDB sources | `Shared/Services/Privacy/MongoPersonalDataSources.cs` |
 | Filter helpers | `Shared/Services/Privacy/PrivacyFilters.cs` |
+| MongoDB contributors and their rules | `Shared/Services/Privacy/MongoPersonalDataContributors.cs` |
+| Decryption of exported fields | `Shared/Services/Privacy/PrivacyFieldDecryptor.cs` |
 | Exporter, context and manifest | `Shared/Services/Privacy/Export/PrivacyExporter.cs` |
 | ZIP export writer | `Shared/Services/Privacy/Export/ZipExportWriter.cs` |
 | Export entry path rules | `Shared/Services/Privacy/Export/ExportEntryPath.cs` |
