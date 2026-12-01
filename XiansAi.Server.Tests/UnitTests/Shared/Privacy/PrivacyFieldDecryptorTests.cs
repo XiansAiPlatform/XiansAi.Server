@@ -73,6 +73,25 @@ public class PrivacyFieldDecryptorTests
         Assert.Equal("short", Decryptor().DecryptMessageText("short"));
     }
 
+    // Uses the real SecureEncryptionService, which throws several exception types for bad input.
+    [Theory]
+    [InlineData("dGVzdA==")]                    // valid base64, shorter than nonce + tag (OverflowException)
+    [InlineData("hello world")]                 // plain text, not base64 (FormatException)
+    [InlineData("wrong-key")]                   // encrypted with another key (AuthenticationTagMismatchException)
+    public void Message_text_the_real_service_cannot_decrypt_is_returned_unchanged(string input)
+    {
+        var service = new SecureEncryptionService(
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SecureEncryptionService>.Instance,
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["EncryptionKeys:BaseSecret"] = "base" }).Build());
+        var text = input == "wrong-key" ? service.Encrypt("hello", "another-key") : input;
+        var decryptor = new PrivacyFieldDecryptor(service, _secrets.Object, new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["EncryptionKeys:UniqueSecrets:ConversationMessageKey"] = "message-key" })
+            .Build());
+
+        Assert.Equal(text, decryptor.DecryptMessageText(text));
+        Assert.Equal("hello", decryptor.DecryptMessageText(service.Encrypt("hello", "message-key")));
+    }
+
     // SecretsEncryptionService wraps every failure in an InvalidOperationException; this uses the real service.
     [Theory]
     [InlineData("wrong-key")]

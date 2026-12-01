@@ -26,7 +26,9 @@ internal sealed class PrivacyFieldDecryptor : IPrivacyFieldDecryptor
         _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
     }
 
-    // Same rules as ConversationRepository: unreadable text is left as it is. A missing key still fails.
+    // Same rules as ConversationRepository: any text that can't be decrypted is left as it is. SecureEncryptionService
+    // throws several types for bad input (for example OverflowException for short payloads), so all are caught.
+    // A missing key is checked first and still fails.
     public string DecryptMessageText(string text)
     {
         if (string.IsNullOrEmpty(text))
@@ -39,7 +41,7 @@ internal sealed class PrivacyFieldDecryptor : IPrivacyFieldDecryptor
         {
             return _messageEncryption.Decrypt(text, secret);
         }
-        catch (Exception exception) when (exception is FormatException or CryptographicException or ArgumentException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             return text; // Not encrypted, legacy or truncated data.
         }
