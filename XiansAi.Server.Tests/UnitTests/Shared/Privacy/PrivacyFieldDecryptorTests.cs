@@ -62,4 +62,44 @@ public class PrivacyFieldDecryptorTests
         Assert.Equal("[]", Decryptor().DecryptWebhookHeaders("ok"));
         Assert.Null(Decryptor().DecryptWebhookHeaders("bad"));
     }
+
+    [Fact]
+    public void Text_that_cannot_be_decrypted_is_returned_unchanged()
+    {
+        _messages.Setup(x => x.Decrypt(It.IsAny<string>(), It.IsAny<string>())).Throws<CryptographicException>();
+        Assert.Equal("corrupt", Decryptor().DecryptMessageText("corrupt"));
+
+        _messages.Setup(x => x.Decrypt(It.IsAny<string>(), It.IsAny<string>())).Throws<ArgumentException>();
+        Assert.Equal("short", Decryptor().DecryptMessageText("short"));
+    }
+
+    // SecretsEncryptionService wraps every failure in an InvalidOperationException; this uses the real service.
+    [Theory]
+    [InlineData("wrong-key")]
+    [InlineData("truncated")]
+    [InlineData("not-base64")]
+    public void Webhook_headers_the_real_service_cannot_decrypt_return_null(string damage)
+    {
+        var writer = SecretsService(Key(1));
+        var encrypted = writer.Encrypt("[{\"Name\":\"X-Test\",\"Value\":\"1\"}]")!;
+        var (reader, input) = damage switch
+        {
+            "wrong-key" => (SecretsService(Key(2)), encrypted),
+            "truncated" => (writer, encrypted[..12]),
+            _ => (writer, "%%% not base64 %%%")
+        };
+        var decryptor = new PrivacyFieldDecryptor(_messages.Object, reader, new ConfigurationBuilder().Build());
+
+        Assert.Null(decryptor.DecryptWebhookHeaders(input));
+        Assert.NotNull(new PrivacyFieldDecryptor(_messages.Object, writer, new ConfigurationBuilder().Build())
+            .DecryptWebhookHeaders(encrypted));
+    }
+
+    private static string Key(byte fill) => Convert.ToBase64String(Enumerable.Repeat(fill, 32).ToArray());
+
+    private static SecretsEncryptionService SecretsService(string key) => new(
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["EncryptionKeys:UniqueSecrets:AppIntegrationSecretKey"] = key })
+            .Build(),
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<SecretsEncryptionService>.Instance);
 }

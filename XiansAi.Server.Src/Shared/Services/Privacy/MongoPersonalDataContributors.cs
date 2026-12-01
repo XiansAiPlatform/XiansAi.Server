@@ -148,6 +148,9 @@ internal sealed class MongoPersonalDataContributor : IPersonalDataContributor
 {
     private const string Masked = "***";
 
+    // Secret values deleted at the same time.
+    private const int SecretDeleteConcurrency = 8;
+
     // Fields kept in a Reference export, besides the person's own IDs.
     private static readonly string[] ReferenceFields = ["_id", "name", "tenant", "tenant_id", "created_at", "updated_at"];
 
@@ -373,10 +376,11 @@ internal sealed class MongoPersonalDataContributor : IPersonalDataContributor
             .Project(Builders<BsonDocument>.Projection.Include("_id"))
             .ToListAsync(cancellationToken);
 
-        foreach (var id in ids)
-        {
-            await _secretStore.DeleteAsync(id["_id"].ToString()!, cancellationToken);
-        }
+        // The store is safe to call concurrently; the limit avoids throttling on remote stores such as Key Vault.
+        await Parallel.ForEachAsync(
+            ids.Select(id => id["_id"].ToString()!),
+            new ParallelOptions { MaxDegreeOfParallelism = SecretDeleteConcurrency, CancellationToken = cancellationToken },
+            async (secretId, token) => await _secretStore.DeleteAsync(secretId, token));
     }
 
     private BsonDocument Shape(
@@ -423,19 +427,38 @@ internal sealed class MongoPersonalDataContributor : IPersonalDataContributor
 
         document.Remove("headers_encrypted");
         var json = _decryptor.DecryptWebhookHeaders(encrypted.AsString);
-        var headers = json == null ? null : JsonSerializer.Deserialize<List<WebhookIncomingHeader>>(json);
+        var headers = json == null ? null : TryReadHeaders(json);
         if (headers == null)
         {
             document["headers_unavailable"] = true;
             return document;
         }
 
-        document["headers"] = new BsonArray(headers.Select(header => new BsonDocument
+        // Names are trimmed before the check, as WebhookIncoming.MaskCredentialHeaders does.
+        document["headers"] = new BsonArray(headers.Where(header => header != null).Select(header => new BsonDocument
         {
-            ["name"] = header.Name,
-            ["value"] = WebhookIncoming.CredentialHeaders.Contains(header.Name) ? Masked : header.Value
+            ["name"] = Text(header.Name),
+            ["value"] = WebhookIncoming.CredentialHeaders.Contains(header.Name?.Trim() ?? string.Empty)
+                ? Masked
+                : Text(header.Value)
         }));
         return document;
+    }
+
+    // JSON can hold null where the model expects a string.
+    private static BsonValue Text(string? value) => value == null ? BsonNull.Value : new BsonString(value);
+
+    // Headers that decrypt to unexpected JSON are reported as unavailable instead of failing the export.
+    private static List<WebhookIncomingHeader>? TryReadHeaders(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<List<WebhookIncomingHeader>>(json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     // Hides the person's roles in tenants outside the scope.

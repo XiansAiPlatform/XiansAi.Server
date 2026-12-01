@@ -175,6 +175,49 @@ public class MongoPersonalDataContributorsTests : IClassFixture<MongoDbFixture>
     }
 
     [Fact]
+    public async Task Export_masks_credential_headers_whose_names_have_spaces_or_another_case()
+    {
+        var tenant = TestPerson.NewTenant();
+        var person = TestPerson.New();
+        await Insert("webhook_incomings", new()
+        {
+            ["tenant_id"] = tenant, ["workflow_id"] = person.WorkflowId(tenant), ["headers_encrypted"] = "cipher"
+        });
+        _decryptor.Setup(x => x.DecryptWebhookHeaders("cipher")).Returns(
+            """[{"name":" authorization ","value":"Bearer secret"},{"name":"COOKIE","value":"session=1"}]""");
+
+        var writer = new RecordingWriter();
+        await Contributor("webhooks").ExportAsync(person.Subject(tenant), Scope(tenant), writer, default);
+
+        var values = writer.Entries["webhook_incomings/0001.json"][0]["headers"].AsBsonArray
+            .Select(header => header["value"].AsString);
+        Assert.All(values, value => Assert.Equal("***", value));
+    }
+
+    [Theory]
+    [InlineData(null)]                         // headers could not be decrypted
+    [InlineData("not json")]                   // decrypted, but not JSON
+    [InlineData("""{"name":"X-Trace"}""")]     // JSON, but not a list of headers
+    public async Task Export_marks_webhook_headers_unavailable_when_they_cannot_be_read(string? decrypted)
+    {
+        var tenant = TestPerson.NewTenant();
+        var person = TestPerson.New();
+        await Insert("webhook_incomings", new()
+        {
+            ["tenant_id"] = tenant, ["workflow_id"] = person.WorkflowId(tenant), ["headers_encrypted"] = "cipher"
+        });
+        _decryptor.Setup(x => x.DecryptWebhookHeaders("cipher")).Returns(decrypted);
+
+        var writer = new RecordingWriter();
+        await Contributor("webhooks").ExportAsync(person.Subject(tenant), Scope(tenant), writer, default);
+
+        var exported = writer.Entries["webhook_incomings/0001.json"][0];
+        Assert.False(exported.Contains("headers_encrypted"));
+        Assert.False(exported.Contains("headers"));
+        Assert.True(exported["headers_unavailable"].AsBoolean);
+    }
+
+    [Fact]
     public async Task Export_leaves_out_key_hashes_and_secret_values()
     {
         var tenant = TestPerson.NewTenant();
@@ -290,6 +333,34 @@ public class MongoPersonalDataContributorsTests : IClassFixture<MongoDbFixture>
         await Contributor("credentials").EraseAsync(person.Subject(tenant), Scope(tenant), default);
 
         _secretStore.Verify(x => x.DeleteAsync(secretId.ToString(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Erase_deletes_every_secret_value_and_keeps_the_records_when_the_store_fails()
+    {
+        var tenant = TestPerson.NewTenant();
+        var person = TestPerson.New();
+        var secretIds = Enumerable.Range(0, 20).Select(_ => ObjectId.GenerateNewId()).ToList();
+        await _database.GetCollection<BsonDocument>("secret_vault").InsertManyAsync(secretIds.Select(id =>
+            new BsonDocument { ["_id"] = id, ["tenant_id"] = tenant, ["user_id"] = person.UserId }));
+        var failing = secretIds[7].ToString();
+        _secretStore.Setup(x => x.DeleteAsync(failing, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("store unavailable"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => Contributor("credentials").EraseAsync(person.Subject(tenant), Scope(tenant), default));
+
+        // The records stay, so a retry finds the secrets again.
+        Assert.Equal(20, await _database.GetCollection<BsonDocument>("secret_vault")
+            .CountDocumentsAsync(Builders<BsonDocument>.Filter.Eq("tenant_id", tenant)));
+
+        _secretStore.Setup(x => x.DeleteAsync(failing, It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        await Contributor("credentials").EraseAsync(person.Subject(tenant), Scope(tenant), default);
+
+        Assert.All(secretIds, id => _secretStore.Verify(
+            x => x.DeleteAsync(id.ToString(), It.IsAny<CancellationToken>()), Times.AtLeastOnce));
+        Assert.Equal(0, await _database.GetCollection<BsonDocument>("secret_vault")
+            .CountDocumentsAsync(Builders<BsonDocument>.Filter.Eq("tenant_id", tenant)));
     }
 
     [Theory]

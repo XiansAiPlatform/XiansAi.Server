@@ -26,7 +26,7 @@ internal sealed class PrivacyFieldDecryptor : IPrivacyFieldDecryptor
         _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
     }
 
-    // Same rules as ConversationRepository: unreadable text is left as it is.
+    // Same rules as ConversationRepository: unreadable text is left as it is. A missing key still fails.
     public string DecryptMessageText(string text)
     {
         if (string.IsNullOrEmpty(text))
@@ -34,27 +34,26 @@ internal sealed class PrivacyFieldDecryptor : IPrivacyFieldDecryptor
             return text;
         }
 
+        var secret = MessageSecret();
         try
         {
-            return _messageEncryption.Decrypt(text, MessageSecret());
+            return _messageEncryption.Decrypt(text, secret);
         }
-        catch (FormatException)
+        catch (Exception exception) when (exception is FormatException or CryptographicException or ArgumentException)
         {
-            return text; // Not encrypted.
-        }
-        catch (AuthenticationTagMismatchException)
-        {
-            return text; // Legacy or foreign data.
+            return text; // Not encrypted, legacy or truncated data.
         }
     }
 
+    // SecretsEncryptionService wraps every decryption failure in an InvalidOperationException.
     public string? DecryptWebhookHeaders(string encryptedHeaders)
     {
         try
         {
             return _secretsEncryption.Decrypt(encryptedHeaders);
         }
-        catch (Exception exception) when (exception is FormatException or CryptographicException)
+        catch (Exception exception) when (
+            exception is FormatException or CryptographicException or InvalidOperationException)
         {
             return null;
         }
