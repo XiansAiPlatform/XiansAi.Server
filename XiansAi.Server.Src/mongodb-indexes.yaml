@@ -803,6 +803,13 @@ privacy_requests:
       requested_by.user_hash: asc
       created_at: desc
     background: true
+  # A person's open requests: equality on the hash, then the sort, then the status range.
+  - name: privacy_request_subject
+    keys:
+      subject_hash: asc
+      created_at: desc
+      status: asc
+    background: true
   - name: privacy_request_ttl
     keys:
       closed_at: asc

@@ -286,4 +286,89 @@ public class PrivacySubjectResolverTests
             CreateResolver().ResolveAsync(
                 new PrivacySubjectInput { Kind = PrivacySubjectKind.Email, Value = value }, Tenants("t1"), CancellationToken.None));
     }
+
+    private Task<string> ResolveKeyAsync(PrivacySubjectKind kind, string? value) =>
+        CreateResolver().ResolveKeyAsync(new PrivacySubjectInput { Kind = kind, Value = value }, CancellationToken.None);
+
+    [Theory]
+    [InlineData(PrivacySubjectKind.Email, "alice@example.com")]
+    [InlineData(PrivacySubjectKind.Email, "  Alice@Example.COM ")]
+    [InlineData(PrivacySubjectKind.UserId, "google|9")]
+    [InlineData(PrivacySubjectKind.UserId, "auth0|123")]
+    [InlineData(PrivacySubjectKind.ParticipantId, "alice@example.com")]
+    public async Task Key_IsTheOldestAccountHoweverThePersonIsNamed(PrivacySubjectKind kind, string value)
+    {
+        AddAccount("google|9", "alice@example.com", "t1");
+        AddAccount("auth0|123", "alice@example.com", "t2");
+
+        Assert.Equal("google|9", await ResolveKeyAsync(kind, value));
+    }
+
+    [Fact]
+    public async Task Key_DoesNotDependOnTheOrderAccountsAreStored()
+    {
+        var newer = AddAccount("auth0|123", "alice@example.com", "t1");
+        var older = AddAccount("google|9", "alice@example.com", "t1");
+        newer.CreatedAt = older.CreatedAt.AddDays(1);
+
+        Assert.Equal("google|9", await ResolveKeyAsync(PrivacySubjectKind.UserId, "auth0|123"));
+    }
+
+    [Fact]
+    public async Task Key_OnEqualCreationTimes_IsTheLowerUserId()
+    {
+        var b = AddAccount("keycloak|b", "alice@example.com", "t1");
+        var a = AddAccount("keycloak|a", "alice@example.com", "t1");
+        a.CreatedAt = b.CreatedAt;
+
+        Assert.Equal("keycloak|a", await ResolveKeyAsync(PrivacySubjectKind.UserId, "keycloak|b"));
+    }
+
+    [Fact]
+    public async Task Key_OfAnAccountWithoutEmail_IsItsUserId()
+    {
+        AddAccount("google|9", "", "t1");
+        AddAccount("auth0|123", "", "t1");
+
+        Assert.Equal("auth0|123", await ResolveKeyAsync(PrivacySubjectKind.UserId, "auth0|123"));
+    }
+
+    [Fact]
+    public async Task Key_IgnoresOtherPeoplesAccounts()
+    {
+        AddAccount("google|9", "bob@example.com", "t1");
+        AddAccount("auth0|123", "alice@example.com", "t1");
+
+        Assert.Equal("auth0|123", await ResolveKeyAsync(PrivacySubjectKind.Email, "alice@example.com"));
+    }
+
+    [Theory]
+    [InlineData(PrivacySubjectKind.Email, " Slack.User@Example.com ", "slack.user@example.com")]
+    [InlineData(PrivacySubjectKind.ParticipantId, "Slack.User@Example.com", "slack.user@example.com")]
+    [InlineData(PrivacySubjectKind.ParticipantId, " U024BE7LH ", "u024be7lh")]
+    [InlineData(PrivacySubjectKind.UserId, "Unknown|User", "unknown|user")]
+    public async Task Key_WithoutAnAccount_IsTheTrimmedLowercasedInput(PrivacySubjectKind kind, string value, string expected)
+    {
+        Assert.Equal(expected, await ResolveKeyAsync(kind, value));
+    }
+
+    [Fact]
+    public async Task Key_NeedsNoScope()
+    {
+        AddAccount("google|9", "alice@example.com", "t1");
+
+        await ResolveKeyAsync(PrivacySubjectKind.Email, "alice@example.com");
+
+        _tenants.VerifyNoOtherCalls();
+        _conversations.VerifyNoOtherCalls();
+        _integrations.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public async Task Key_OfBlankInput_Throws(string? value)
+    {
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => ResolveKeyAsync(PrivacySubjectKind.Email, value));
+    }
 }

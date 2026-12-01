@@ -11,6 +11,15 @@ public interface IPrivacySubjectResolver
     /// <exception cref="ArgumentException">The input is blank, or the scope names no tenant.</exception>
     /// <exception cref="PrivacyRequestException">The subject's identifiers include a shared participant ID.</exception>
     Task<PrivacySubject> ResolveAsync(PrivacySubjectInput input, PrivacyScope scope, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The one identifier that stands for the person however they were named, hashed into
+    /// <see cref="PrivacyRequest.SubjectHash"/>. It is the user ID of the oldest account found for the input or
+    /// holding the same email as one of those accounts, or the trimmed, lowercased input when no account matches.
+    /// Accounts are looked up on the whole platform, so the key does not depend on a request's scope.
+    /// </summary>
+    /// <exception cref="ArgumentException">The input is blank.</exception>
+    Task<string> ResolveKeyAsync(PrivacySubjectInput input, CancellationToken cancellationToken);
 }
 
 public class PrivacySubjectResolver : IPrivacySubjectResolver
@@ -77,6 +86,43 @@ public class PrivacySubjectResolver : IPrivacySubjectResolver
             subject.TenantIds, subject.ParticipantIds);
 
         return subject;
+    }
+
+    public async Task<string> ResolveKeyAsync(PrivacySubjectInput input, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentException.ThrowIfNullOrWhiteSpace(input.Value, nameof(input));
+
+        var value = input.Value.Trim();
+        var holdersByEmail = new Dictionary<string, List<User>>(StringComparer.Ordinal);
+        var accounts = await FindAccountsAsync(input.Kind, value, holdersByEmail);
+        if (accounts.Count == 0)
+        {
+            return value.ToLowerInvariant();
+        }
+
+        // Named by user ID, only that account is found. Adding every holder of its email makes the key the same as
+        // when the person is named by that email.
+        var person = new Dictionary<string, User>(StringComparer.Ordinal);
+        foreach (var account in accounts)
+        {
+            person.TryAdd(account.UserId, account);
+
+            var email = account.Email?.Trim().ToLowerInvariant();
+            if (!string.IsNullOrEmpty(email))
+            {
+                foreach (var holder in await HoldersAsync(email, holdersByEmail))
+                {
+                    person.TryAdd(holder.UserId, holder);
+                }
+            }
+        }
+
+        return person.Values
+            .OrderBy(account => account.CreatedAt)
+            .ThenBy(account => account.UserId, StringComparer.Ordinal)
+            .First()
+            .UserId;
     }
 
     // Threads under a shared participant ID hold many senders' messages, so erasing them would reach other people.

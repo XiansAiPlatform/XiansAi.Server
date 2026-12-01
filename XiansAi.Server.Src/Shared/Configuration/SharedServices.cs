@@ -166,6 +166,7 @@ public static class SharedServices
         services.AddSingleton<IPseudonymiser, HmacPseudonymiser>();
         services.AddScoped<IPrivacyRequestRepository, PrivacyRequestRepository>();
         services.AddScoped<IPrivacySubjectResolver, PrivacySubjectResolver>();
+        services.AddScoped<IPrivacySubjectHasher, PrivacySubjectHasher>();
         services.AddScoped<IPersonalDataDiscovery, PersonalDataDiscovery>();
         services.AddScoped<IPrivacyExporter, PrivacyExporter>();
 

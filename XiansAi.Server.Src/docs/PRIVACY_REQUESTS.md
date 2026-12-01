@@ -24,6 +24,7 @@ Everything is off unless `Privacy:Enabled` is `true`.
 | `IPrivacyExporter` | Streams a person's export as a ZIP: every contributor, then a manifest |
 | `ZipExportWriter` | `IExportWriter` that streams entries into a ZIP archive |
 | `IPseudonymiser` | HMAC-SHA256 of an identifier, used for the hashes kept on a request |
+| `IPrivacySubjectHasher` | The request's `subject_hash`: the same however the person is named |
 
 ## Configuration
 
@@ -38,7 +39,7 @@ Settings live under the `Privacy` section. Environment variables use `__` in pla
 | `Privacy:MaxAttempts` | `10` | Attempts allowed for an erasure before it is marked `Failed`. |
 
 When enabled, `IPseudonymiser` (singleton), `IPrivacyRequestRepository`, `IPrivacySubjectResolver`,
-`IPersonalDataDiscovery`, `IPrivacyExporter`, `IPrivacyFieldDecryptor` and one `IPersonalDataContributor` per
+`IPrivacySubjectHasher`, `IPersonalDataDiscovery`, `IPrivacyExporter`, `IPrivacyFieldDecryptor` and one `IPersonalDataContributor` per
 MongoDB data area (scoped) are registered by `SharedServices.AddPrivacyServices`.
 
 ### Startup checks
@@ -57,6 +58,30 @@ secrets. Never commit it to `appsettings*.json`.
 Do not change the key once requests exist. Hashes made with a new key do not match earlier ones, so new
 requests can no longer be matched to earlier records and requesters can no longer find their earlier
 requests.
+
+The key is used only for the two hashes on `privacy_requests`: `subject_hash` and `requested_by.user_hash`. Records
+kept after an erasure are anonymised with `erased-user`, not with the key (see [Anonymisation](#anonymisation)), so
+the key never links them back to the person.
+
+#### Rotating the key
+
+Rotate the key only if it is compromised. Running with two keys at once is not supported.
+
+What a new key breaks, by request state:
+
+| State | Plain identifiers on the record | After rotation |
+|---|---|---|
+| `Pending` | Kept | The requester can no longer cancel or list it, and the open-request lookup no longer finds it. Its hashes could be recomputed from `subject.value` and `requested_by.user_id`, but no tool does this yet |
+| `Running` | Kept | Erasure still finishes, because it uses the resolved identifiers. The lookup and the requester list miss it |
+| `Failed` | Kept for 90 days | As `Running`. Operations follow up by request ID |
+| `Completed`, `Cancelled` | Scrubbed | Kept with the old hashes until the 3-year TTL. New requests about the same person no longer match them, and requesters no longer see them in their list. This cannot be repaired |
+
+Procedure:
+
+1. Generate a new key as above.
+2. If possible, wait until no request is `Pending` or `Running`. Otherwise accept the effects above for those requests.
+3. Replace `Privacy:PseudonymKey` in the deployment's secrets and restart every server instance.
+4. Record the rotation date with the deployment's secrets. Hashes made before it cannot be matched to hashes made after.
 
 ### Example (environment variables)
 
@@ -81,7 +106,7 @@ exported or erased data itself.
 | Processing | `claimed_by`, `lease_id`, `lease_expires_at`, `attempts`, `next_attempt_at`, `last_error` |
 | `resolved_subject` | The identifiers found by the resolver |
 | `results` | One result per contributor, with its notes for operators |
-| `subject_hash` | HMAC of the person's primary identifier |
+| `subject_hash` | HMAC of the person's key (see [The person's key](#the-persons-key)). Set once at create, the same however the person was named |
 
 ```text
 Pending ──claim──▶ Running ──complete──▶ Completed
@@ -103,6 +128,11 @@ Pending ──claim──▶ Running ──complete──▶ Completed
   must carry the claim's `lease_id` and return `false` when it no longer matches. A holder whose lease
   expired and was claimed again cannot overwrite the new holder's work. **Retry** clears `lease_id` as well, so
   the worker that scheduled it no longer holds the request.
+- **Save resolved subject** stores the identifier snapshot only. `subject_hash` is never changed after create.
+- **Open requests by subject** lists a person's `Pending` and `Running` requests by `subject_hash`, newest first.
+  With a tenant it returns the requests covering that tenant, including those covering all tenants, because they
+  reach that tenant's data too. Exports are recorded already `Completed`, so in practice only erasures are open.
+  The result alone is not enough to refuse or show a request (see [The person's key](#the-persons-key)).
 - **Record result** replaces the contributor's earlier result, notes included, so repeating it never
   duplicates notes.
 - **Complete** and **cancel** each scrub the plain identifiers in a single update (see below).
@@ -140,6 +170,24 @@ them with `PrivacyErrorText.Describe`. It keeps the message of a `PrivacyRequest
 written without identifiers, and only the exception type of anything else, because driver and framework
 messages can quote the values they failed on.
 
+### Review findings
+
+The request record and the pseudonymiser were reviewed against the GDPR requirements on 2026-12-01 (#695).
+
+| Finding | Outcome |
+|---|---|
+| `subject_hash` depended on how the person was named, and was replaced after resolution | Fixed. `IPrivacySubjectHasher` hashes one key for the person (see [The person's key](#the-persons-key)), and the hash is set only at create |
+| A person's open requests could not be found | Fixed. Open requests by subject, with the `privacy_request_subject` index |
+| Accounts holding one email share a `subject_hash`, so another person's account with that email gets the same hash | Accepted, as the resolver already treats them as one person. Callers must not refuse or show a request on the lookup alone (see [The person's key](#the-persons-key)) |
+| Should the HMAC anonymise records that cannot be deleted? | No. A keyed hash is pseudonymised data, still personal data for Xians because Xians holds the key (Recital 26). Kept records get `erased-user` (see [Anonymisation](#anonymisation)) |
+| Key rotation was not documented, and cancel and the requester list depend on `requested_by.user_hash` | Documented in [Rotating the key](#rotating-the-key) |
+| Hashes are kept for 3 years after a request closes | Accepted. They are pseudonymous evidence that requests were handled (Art. 5(2)) |
+| Failed requests keep plain identifiers | Accepted. They expire 90 days after `failed_at` (Art. 5(1)(e)) |
+| A `Self` requester's `user_id` is scrubbed, an admin requester's is kept | Accepted. The admin is not the subject of the request |
+| Stored errors could quote identifiers | Accepted. `PrivacyErrorText.Describe` keeps them out |
+| The pseudonymiser lowercases every value, user IDs included | Accepted. User IDs that differ only by case are treated as one person |
+| The claim query filters on `type`, and `privacy_request_claim` does not include it | Accepted. Erasures are the only type ever claimable; revisit if claims become slow |
+
 ## Identifier resolution
 
 One person can appear under several keys. `PrivacySubjectResolver` collects all of them, limited to the
@@ -162,6 +210,35 @@ Resolution throws `PrivacyRequestException` when any resolved participant ID is 
 `webhook` and `unknown` (the webhook, Slack and Teams fallbacks) or a `default_participant_id` configured on an
 integration in the scoped tenants, enabled or not. Threads under these IDs hold other people's messages, so they
 are handled manually.
+
+### The person's key
+
+`subject_hash` must be the same however the requester names the person, so that their requests can be found
+together. `IPrivacySubjectResolver.ResolveKeyAsync` picks one key, and `IPrivacySubjectHasher` hashes it:
+
+1. Find the accounts for the input, as resolution does: the account for a user ID, or every account holding an email.
+2. Add every account holding the email of one of those accounts. Named by user ID, only that account is found, and
+   this step adds the person's other accounts.
+3. The key is the user ID of the oldest of those accounts, by `created_at`, then by user ID.
+4. With no account, the key is the trimmed, lowercased input.
+
+| Named by | Accounts after step 2 | Key |
+|---|---|---|
+| Email `alice@example.com` | `google\|9` (2021), `auth0\|123` (2024) | `google\|9` |
+| User ID `auth0\|123` | `auth0\|123`, then `google\|9` by email | `google\|9` |
+| Participant ID `alice@example.com` | As the email | `google\|9` |
+
+Accounts are looked up on the whole platform, so the key does not depend on the request's scope. A user ID is
+used rather than an email so the key survives an email change at the identity provider. In exchange, a person
+named without an account is hashed by their input, and their hash changes if they create an account later.
+
+For a `Self` request, `requested_by.user_hash` is the hash of the requester's own user ID. With several accounts
+on one email it can differ from `subject_hash`.
+
+Because accounts holding one email share a key, anyone who signs up with another person's email at a second
+identity provider gets that person's `subject_hash`. Callers of the open-request lookup must therefore not use its
+result alone to refuse a new request or to show an existing one. An open request about the same hash may have been
+made by, and may cover only, a different account. Check who made it and what it covers before acting on it.
 
 ## Implementing a contributor
 
@@ -242,6 +319,15 @@ discovery filter, so a retried request only finds what is left, and discovery co
 Agreed with the team (2026-12-01): usage metrics and the audit trail are kept anonymised rather than deleted, so
 totals and the history of tenant changes stay intact, and webhook deliveries are deleted because their payload
 describes what the person did.
+
+#### Anonymisation
+
+Records that cannot be deleted get the fixed value `erased-user` (`MongoPersonalDataContributors.ErasedUser`), not
+the HMAC. The HMAC is keyed, so anyone holding the key can hash a known email or user ID and find the person's
+records again. Data that can be linked back this way is pseudonymised, and GDPR still applies to it (Recital 26),
+so replacing an identifier with its HMAC would leave the erasure incomplete. `erased-user` is the same for
+everyone and cannot be linked back. The HMAC is used only on `privacy_requests`, to match requests and as
+evidence they were handled. Decided on 2026-12-01 (#695).
 
 Limits:
 
@@ -356,6 +442,7 @@ Rules that apply across the table:
 | `privacy_request_claim` | `status`, `run_after` | Claiming due erasures |
 | `privacy_request_tenant` | `scope.tenant_ids`, `created_at`, `status` | Listing a tenant's requests, with or without a status filter |
 | `privacy_request_requester` | `requested_by.user_hash`, `created_at` | Listing a requester's own requests |
+| `privacy_request_subject` | `subject_hash`, `created_at`, `status` | Finding a person's open requests |
 | `privacy_request_ttl` | `closed_at`, expires after 1095 days | Record retention |
 | `privacy_request_failed_ttl` | `failed_at`, expires after 90 days | Retention of failed requests |
 | `conversation_thread.thread_participant_lookup` | `participant_id`, `tenant_id`, `workflow_id` | Finding a person's threads and their workflow IDs from the index alone |
@@ -385,5 +472,7 @@ Rules that apply across the table:
 | Exporter, context and manifest | `Shared/Services/Privacy/Export/PrivacyExporter.cs` |
 | ZIP export writer | `Shared/Services/Privacy/Export/ZipExportWriter.cs` |
 | Export entry path rules | `Shared/Services/Privacy/Export/ExportEntryPath.cs` |
-| Output adapter for HTTP responses | `Shared/Services/Privacy/Export/AsyncOutputStream.cs` || HMAC hashing | `Shared/Services/Privacy/Pseudonymiser.cs` |
+| Output adapter for HTTP responses | `Shared/Services/Privacy/Export/AsyncOutputStream.cs` |
+| HMAC hashing | `Shared/Services/Privacy/Pseudonymiser.cs` |
+| Subject hash | `Shared/Services/Privacy/PrivacySubjectHasher.cs` |
 | Storable errors | `Shared/Services/Privacy/PrivacyRequestException.cs` |
