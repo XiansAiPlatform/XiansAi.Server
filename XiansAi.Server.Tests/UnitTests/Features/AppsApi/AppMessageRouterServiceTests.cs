@@ -134,4 +134,34 @@ public class AppMessageRouterServiceTests
 
         _repository.Verify(r => r.GetByIdAsync("int-1"), Times.Once);
     }
+
+    // Under WebApplicationFactory, Program's RunAsync and the factory both stop the host,
+    // so StopAsync can run again after the first stop has disposed the service.
+    [Fact]
+    public async Task DisposeThenStop_DoesNotThrow()
+    {
+        var service = await StartedRouterAsync();
+
+        service.Dispose();
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task StopThenDispose_CanRepeat()
+    {
+        var service = await StartedRouterAsync();
+
+        await service.StopAsync(CancellationToken.None);
+        service.Dispose();
+        await service.StopAsync(CancellationToken.None);
+        service.Dispose();
+    }
+
+    private async Task<AppMessageRouterService> StartedRouterAsync()
+    {
+        var publisher = new MessageEventPublisher(NullLogger<MessageEventPublisher>.Instance);
+        var service = new AppMessageRouterService(_logger.Object, _scopeFactory.Object, publisher);
+        await service.StartAsync(CancellationToken.None);
+        return service;
+    }
 }

@@ -24,6 +24,7 @@ public static class AdminAgentActivationEndpoints
             .WithTags("AdminAPI - Agent Activation")
             .RequireAuthorization("AdminEndpointAuthPolicy")
             .AddEndpointFilter<TenantRouteScopeFilter>()
+            .AddEndpointFilter<ShareVisitorDenyFilter>()
             .EnforceCapabilities();
 
         // List all activations for a tenant
