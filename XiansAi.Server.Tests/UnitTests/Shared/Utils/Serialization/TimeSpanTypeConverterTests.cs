@@ -161,7 +161,7 @@ public class TimeSpanTypeConverterTests
         var parser = new Parser(new StringReader(yaml));
         parser.Consume<StreamStart>();
         parser.Consume<DocumentStart>();
-        var result = _converter.ReadYaml(parser, typeof(TimeSpan?));
+        var result = _converter.ReadYaml(parser, typeof(TimeSpan?), _ => throw new InvalidOperationException("rootDeserializer should not be invoked for TimeSpan"));
         parser.Consume<DocumentEnd>();
         parser.Consume<StreamEnd>();
         return result;

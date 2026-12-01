@@ -1,0 +1,12 @@
+# Trivy ignore list for accepted risks.
+#
+# Trivy picks this file up automatically when run from the repository root
+# (locally and in .github/workflows/trivy.yml).
+#
+# Only add an entry when a finding has been reviewed and the risk is accepted.
+# Every entry must have a justification and an expiry date so it is re-reviewed:
+#
+#   # <package>: <why it is not exploitable / why it cannot be fixed yet>
+#   CVE-YYYY-NNNNN exp:YYYY-MM-DD
+#
+# See XiansAi.Server.Src/docs/SECURITY_SCANNING.md for the process.

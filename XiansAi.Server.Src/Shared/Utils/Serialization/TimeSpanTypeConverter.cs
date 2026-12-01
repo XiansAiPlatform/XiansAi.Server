@@ -63,7 +63,7 @@ public partial class TimeSpanTypeConverter : IYamlTypeConverter
         return seconds > 0;
     }
 
-    public object? ReadYaml(IParser parser, Type type)
+    public object? ReadYaml(IParser parser, Type type, ObjectDeserializer rootDeserializer)
     {
         var scalar = parser.Consume<Scalar>();
         
@@ -83,7 +83,7 @@ public partial class TimeSpanTypeConverter : IYamlTypeConverter
         return result;
     }
 
-    public void WriteYaml(IEmitter emitter, object? value, Type type)
+    public void WriteYaml(IEmitter emitter, object? value, Type type, ObjectSerializer serializer)
     {
         if (value is not TimeSpan timeSpan)
         {
