@@ -19,7 +19,10 @@ public class MongoPersonalDataContributorsTests : IClassFixture<MongoDbFixture>
 {
     /// <summary>Areas whose collections are all deleted by erasure.</summary>
     private static readonly string[] DeleteAreas =
-        ["conversations", "contacts", "invitations", "documents", "activity-and-logs", "credentials"];
+        ["conversations", "contacts", "invitations", "documents", "activity-and-logs", "webhooks", "credentials"];
+
+    /// <summary>Areas whose records are kept, with the person's identifiers removed.</summary>
+    private static readonly string[] AnonymiseAreas = ["usage", "audit", "ownership"];
 
     private readonly IMongoDatabase _database;
     private readonly Mock<IPrivacyFieldDecryptor> _decryptor = new();
@@ -34,6 +37,8 @@ public class MongoPersonalDataContributorsTests : IClassFixture<MongoDbFixture>
     public static TheoryData<string> AreaNames() => new(MongoPersonalDataSources.Areas.Select(area => area.Name));
 
     public static TheoryData<string> DeleteAreaNames() => new(DeleteAreas);
+
+    public static TheoryData<string> AnonymiseAreaNames() => new(AnonymiseAreas);
 
     [Fact]
     public void Every_area_and_collection_has_rules()
@@ -288,38 +293,174 @@ public class MongoPersonalDataContributorsTests : IClassFixture<MongoDbFixture>
     }
 
     [Theory]
-    [InlineData("usage")]
-    [InlineData("audit")]
-    [InlineData("ownership")]
-    [InlineData("account")]
-    public async Task Areas_needing_anonymisation_report_an_error_and_change_nothing(string area)
+    [MemberData(nameof(AnonymiseAreaNames))]
+    public async Task Erase_anonymises_records_that_are_kept_and_can_be_repeated(string area)
     {
         var tenant = TestPerson.NewTenant();
         var person = TestPerson.New();
+        var other = TestPerson.New();
+        var otherTenant = area == "ownership" ? TestPerson.NewTenant() : tenant; // one tenants record per tenant
         await MongoPersonalDataSourcesTests.Seeds[area](_database, person, tenant);
-        var before = await CountAsync(area, person, tenant);
+        await MongoPersonalDataSourcesTests.Seeds[area](_database, other, otherTenant);
+        var before = await TotalsAsync(area);
+        var contributor = Contributor(area);
 
-        var error = await Assert.ThrowsAsync<PrivacyRequestException>(
-            () => Contributor(area).EraseAsync(person.Subject(tenant), Scope(tenant), default));
+        var result = await contributor.EraseAsync(person.Subject(tenant), Scope(tenant), default);
+        var again = await contributor.EraseAsync(person.Subject(tenant), Scope(tenant), default);
 
-        Assert.Contains("not implemented yet", error.Message);
-        Assert.Equal(before, await CountAsync(area, person, tenant));
+        Assert.True(result.ItemsAffected > 0);
+        Assert.Equal(0, again.ItemsAffected);
+        Assert.Equal(before, await TotalsAsync(area)); // nothing deleted
+        Assert.All(await CountAsync(area, person, tenant), count => Assert.Equal(0, count.Records));
+        Assert.All(
+            (await CountAsync(area, other, otherTenant))
+                .Where(count => !MongoPersonalDataSourcesTests.PlatformCollections.Contains(count.Collection)),
+            count => Assert.Equal(1, count.Records));
     }
 
     [Fact]
-    public async Task Webhooks_erase_deletes_incoming_calls_then_reports_deliveries_as_not_implemented()
+    public async Task Erase_removes_the_person_from_access_lists_and_keeps_other_people()
     {
         var tenant = TestPerson.NewTenant();
         var person = TestPerson.New();
-        await MongoPersonalDataSourcesTests.Seeds["webhooks"](_database, person, tenant);
+        var agentId = ObjectId.GenerateNewId();
+        await Insert("agents", new()
+        {
+            ["_id"] = agentId,
+            ["tenant"] = tenant,
+            ["name"] = "agent-a",
+            ["created_by"] = person.UserId,
+            ["updated_by"] = "someone-else",
+            ["owner_access"] = new BsonArray { person.UserId, "someone-else" }
+        });
 
-        var error = await Assert.ThrowsAsync<PrivacyRequestException>(
-            () => Contributor("webhooks").EraseAsync(person.Subject(tenant), Scope(tenant), default));
+        await Contributor("ownership").EraseAsync(person.Subject(tenant), Scope(tenant), default);
 
-        Assert.Contains("webhook_deliveries", error.Message);
-        var counts = (await CountAsync("webhooks", person, tenant)).ToDictionary(count => count.Collection, count => count.Records);
-        Assert.Equal(0, counts["webhook_incomings"]);
-        Assert.Equal(1, counts["webhook_deliveries"]);
+        var agent = await _database.GetCollection<BsonDocument>("agents").Find(new BsonDocument("_id", agentId)).SingleAsync();
+        Assert.Equal("agent-a", agent["name"].AsString);
+        Assert.Equal(MongoPersonalDataContributors.ErasedUser, agent["created_by"].AsString);
+        Assert.Equal("someone-else", agent["updated_by"].AsString);
+        Assert.Equal(new BsonArray { "someone-else" }, agent["owner_access"].AsBsonArray);
+    }
+
+    [Fact]
+    public async Task Erase_keeps_the_account_unless_the_request_includes_it()
+    {
+        var tenant = TestPerson.NewTenant();
+        var person = TestPerson.New();
+        await MongoPersonalDataSourcesTests.Seeds["account"](_database, person, tenant);
+        var contributor = Contributor("account");
+
+        var kept = await contributor.EraseAsync(person.Subject(tenant), Scope(tenant), default);
+        Assert.Equal(0, kept.ItemsAffected);
+        Assert.DoesNotContain(kept.Notes, note => note.Contains(person.Email) || note.Contains(person.UserId));
+        Assert.All(await CountAsync("account", person, tenant), count => Assert.Equal(1, count.Records));
+
+        var deleted = await contributor.EraseAsync(
+            person.Subject(tenant), new PrivacyScope { TenantIds = [tenant], AllTenants = true, IncludeAccount = true }, default);
+        Assert.Equal(1, deleted.ItemsAffected);
+        Assert.Equal(0, await _database.GetCollection<BsonDocument>("users")
+            .CountDocumentsAsync(new BsonDocument("user_id", person.UserId)));
+    }
+
+    [Fact]
+    public async Task Erase_removes_deleted_contacts_from_health_check_notifications()
+    {
+        var tenant = TestPerson.NewTenant();
+        var person = TestPerson.New();
+        var contactId = ObjectId.GenerateNewId();
+        var checkId = ObjectId.GenerateNewId();
+        await Insert("contacts", new() { ["_id"] = contactId, ["tenant_id"] = tenant, ["email"] = person.Email });
+        await Insert("agent_health_checks", new()
+        {
+            ["_id"] = checkId,
+            ["tenant_id"] = tenant,
+            ["created_by"] = "admin",
+            ["notify_contact_ids"] = new BsonArray { "other-contact", contactId.ToString() }
+        });
+
+        await Contributor("contacts").EraseAsync(person.Subject(tenant), Scope(tenant), default);
+
+        var check = await _database.GetCollection<BsonDocument>("agent_health_checks")
+            .Find(new BsonDocument("_id", checkId)).SingleAsync();
+        Assert.Equal(new BsonArray { "other-contact" }, check["notify_contact_ids"].AsBsonArray);
+        Assert.All(await CountAsync("ownership", person, tenant), count => Assert.Equal(0, count.Records));
+    }
+
+    [Fact]
+    public async Task Export_leaves_out_other_participants_messages_in_the_persons_threads()
+    {
+        var tenant = TestPerson.NewTenant();
+        var person = TestPerson.New();
+        var threadId = await MongoPersonalDataSourcesTests.SeedThreadAsync(_database, person, tenant, person.Email);
+        await Insert("conversation_message", new()
+        {
+            ["thread_id"] = threadId, ["tenant_id"] = tenant, ["participant_id"] = BsonNull.Value, ["text"] = "agent reply"
+        });
+        await Insert("conversation_message", new()
+        {
+            ["thread_id"] = threadId, ["tenant_id"] = tenant, ["participant_id"] = "someone-else@example.com", ["text"] = "not yours"
+        });
+
+        var writer = new RecordingWriter();
+        await Contributor("conversations").ExportAsync(person.Subject(tenant), Scope(tenant), writer, default);
+
+        var texts = writer.Entries["conversation_message/0001.json"].Select(message => message["text"].AsString);
+        Assert.Equal(new[] { "plain:hello", "plain:agent reply" }, texts);
+    }
+
+    [Fact]
+    public async Task Export_leaves_out_invitation_tokens()
+    {
+        var tenant = TestPerson.NewTenant();
+        var person = TestPerson.New();
+        await Insert("user_invitations", new() { ["tenant_id"] = tenant, ["email"] = person.Email, ["token"] = "INVITE-TOKEN" });
+
+        var writer = new RecordingWriter();
+        await Contributor("invitations").ExportAsync(person.Subject(tenant), Scope(tenant), writer, default);
+
+        var invitation = writer.Entries["user_invitations/0001.json"].Single();
+        Assert.False(invitation.Contains("token"));
+        Assert.Equal(person.Email, invitation["email"].AsString);
+    }
+
+    [Fact]
+    public async Task Tenant_scoped_account_export_shows_only_that_tenants_memberships()
+    {
+        var tenant = TestPerson.NewTenant();
+        var person = TestPerson.New();
+        await Insert("users", new()
+        {
+            ["user_id"] = person.UserId,
+            ["email"] = person.Email,
+            ["tenant_roles"] = new BsonArray
+            {
+                new BsonDocument { ["tenant"] = tenant, ["roles"] = new BsonArray { "TenantUser" } },
+                new BsonDocument { ["tenant"] = TestPerson.NewTenant(), ["roles"] = new BsonArray { "TenantAdmin" } }
+            }
+        });
+
+        var scoped = new RecordingWriter();
+        var everything = new RecordingWriter();
+        await Contributor("account").ExportAsync(person.Subject(tenant), Scope(tenant), scoped, default);
+        await Contributor("account").ExportAsync(
+            person.Subject(tenant), new PrivacyScope { TenantIds = [tenant], AllTenants = true }, everything, default);
+
+        Assert.Equal(tenant, scoped.Entries["users/0001.json"].Single()["tenant_roles"].AsBsonArray.Single()["tenant"].AsString);
+        Assert.Equal(2, everything.Entries["users/0001.json"].Single()["tenant_roles"].AsBsonArray.Count);
+    }
+
+    // Documents per collection of an area, across all tenants.
+    private async Task<Dictionary<string, long>> TotalsAsync(string area)
+    {
+        var totals = new Dictionary<string, long>();
+        foreach (var collection in Area(area).Collections)
+        {
+            totals[collection.Name] = await _database.GetCollection<BsonDocument>(collection.Name)
+                .CountDocumentsAsync(FilterDefinition<BsonDocument>.Empty);
+        }
+
+        return totals;
     }
 
     private static PersonalDataArea Area(string name) => MongoPersonalDataSources.Areas.Single(area => area.Name == name);

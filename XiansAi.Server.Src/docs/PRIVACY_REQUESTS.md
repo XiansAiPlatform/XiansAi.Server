@@ -216,19 +216,42 @@ per file, sorted by `_id`. Collections with no records write nothing.
 | Full | Most collections | The whole document |
 | Message text | `conversation_message` | The whole document, with `text` decrypted (text that isn't encrypted is kept as is) |
 | Webhook incoming | `webhook_incomings` | The whole document, with headers decrypted and credential headers (`Authorization`, `Cookie`, ...) shown as `***` |
-| Without secrets | `api_keys`, `secret_vault` | The whole document without `hashed_key` / `encrypted_value`. Secret values are never exported |
+| Without secrets | `api_keys`, `secret_vault`, `user_invitations` | The whole document without `hashed_key` / `encrypted_value` / the invitation `token`. Secret values are never exported |
 | Reference | All `ownership` collections | Only `_id`, `name`, tenant and dates, plus the person's own values in `created_by`, `updated_by`, `reverted_by`, `participant_id` and the access lists. Other people's IDs and settings are left out |
+| Account | `users` | The whole account. A request limited to some tenants shows only the memberships (`tenant_roles`) in those tenants |
+
+**Other participants' messages.** A thread belongs to its participant, but other people can write in it. The export
+of `conversation_message` holds only messages whose `participant_id` is the person or empty (agent replies), and
+`message_feedback` only feedback whose `participant_id` or `submitted_by` is the person, or with no participant.
+Erasure still deletes the whole thread.
 
 ### Erasure
 
 Collections are erased in reverse order, so dependents go first: feedback and messages before their threads.
-Each filter is built just before its delete. Deletes are idempotent, so a retried request repeats safely.
+Each filter is built just before its step. Every step is idempotent: an erased record no longer matches the
+discovery filter, so a retried request only finds what is left, and discovery counts zero afterwards.
 
 | Action | Collections |
 |---|---|
-| Delete | `conversations`, `contacts`, `invitations`, `documents`, `activity-and-logs`, `webhook_incomings`, `api_keys`, `certificates` |
+| Delete | `conversations`, `invitations`, `documents`, `activity-and-logs`, `webhooks` (incoming calls and deliveries, pending ones included), `api_keys`, `certificates` |
 | Delete with secret values | `secret_vault`: each value is removed from the secret store (`ISecretStoreProvider`) before the record |
-| Not implemented yet | `usage`, `audit`, `webhook_deliveries`, `ownership`, `account`. These need anonymising, not deleting. Erasure deletes what it can in the area, then throws a `PrivacyRequestException` naming these collections, so a request never completes while they remain |
+| Delete and unlink | `contacts`: each contact's `_id` is removed from `agent_health_checks.notify_contact_ids` before the contact is deleted |
+| Anonymise | `usage_metrics` (`participant_id`), `audit_logs` (`participant_id`, `logged_in_user`) and every `ownership` collection. The record is kept; where a field names the person it becomes `erased-user`, and the person is removed from `owner_access`, `read_access` and `write_access`. Tenant records are never deleted |
+| Delete with account | `users`: deleted only when the request sets `include_account`. Otherwise the account and its memberships are kept, with a note on the result |
+
+Agreed with the team (2026-12-01): usage metrics and the audit trail are kept anonymised rather than deleted, so
+totals and the history of tenant changes stay intact, and webhook deliveries are deleted because their payload
+describes what the person did.
+
+Limits:
+
+- An agent whose only owner was the person has no owner left after erasure. A tenant admin must assign one.
+- API keys whose `participant_id` is the person authenticate as the person, so they are deleted. An integration
+  that used such a key stops working and needs a new key.
+- Deleting the account removes the `users` record only. The person's login at the identity provider (such as
+  Keycloak or Auth0) is not removed by the server.
+- An activation whose `participant_id` was the person keeps running with `erased-user` as its participant.
+- Free text, such as audit `details`, is not searched, so names typed into it stay (see [Record of processing](#record-of-processing)).
 
 ## Export format
 
