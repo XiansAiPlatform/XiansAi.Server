@@ -22,10 +22,10 @@ internal enum ExportShape
     /// <summary>The whole document, without the listed secret fields.</summary>
     WithoutSecrets,
 
-    /// <summary>Only the record's identity and the fields that point to the person.</summary>
+    /// <summary>Only the record's identity and the person's own IDs.</summary>
     Reference,
 
-    /// <summary>The whole account. A tenant-scoped export shows only the memberships in the scope's tenants.</summary>
+    /// <summary>The whole account, with memberships limited to the scope's tenants.</summary>
     Account
 }
 
@@ -34,29 +34,25 @@ internal enum ErasureAction
 {
     Delete,
 
-    /// <summary>Delete the documents and their values in the secret store.</summary>
+    /// <summary>Delete the documents and their secret values.</summary>
     DeleteWithSecretValues,
 
-    /// <summary>Delete the contacts after removing them from the health checks that notify them.</summary>
+    /// <summary>Remove the contacts from health checks, then delete them.</summary>
     DeleteAndUnlinkHealthChecks,
 
-    /// <summary>
-    /// Keep the documents, which belong to the tenant or hold totals. The person's identifiers in
-    /// <see cref="CollectionRules.PersonFields"/> are replaced with <see cref="MongoPersonalDataContributors.ErasedUser"/>
-    /// and removed from <see cref="CollectionRules.PersonArrayFields"/>.
-    /// </summary>
+    /// <summary>Keep the documents but replace the person's IDs with <c>erased-user</c>.</summary>
     Anonymise,
 
-    /// <summary>Delete only when the request includes the account (<see cref="PrivacyScope.IncludeAccount"/>); otherwise keep it.</summary>
+    /// <summary>Delete only when the request includes the account.</summary>
     DeleteWithAccount
 }
 
-/// <param name="SecretFields">Fields left out of a <see cref="ExportShape.WithoutSecrets"/> export.</param>
-/// <param name="PersonFields">Fields holding one identifier, anonymised by <see cref="ErasureAction.Anonymise"/>.</param>
-/// <param name="PersonArrayFields">Fields holding a list of people; <see cref="ErasureAction.Anonymise"/> removes the person.</param>
+/// <param name="SecretFields">Fields left out of the export.</param>
+/// <param name="PersonFields">Fields holding one person ID, anonymised on erasure.</param>
+/// <param name="PersonArrayFields">Fields holding a list of person IDs; the person is removed on erasure.</param>
 /// <param name="OwnOrUnattributedFields">
-/// When set, a document is exported only when one of these fields names the person or the first is empty. Messages
-/// in the person's threads can come from other participants, and their messages are not the person's data.
+/// Export only documents where one of these fields is the person, or the first is empty. Leaves out other
+/// participants' messages.
 /// </param>
 internal sealed record CollectionRules(
     ExportShape Export,
@@ -72,13 +68,13 @@ internal static class MongoPersonalDataContributors
     /// <summary>Documents per export file.</summary>
     public const int PageSize = 500;
 
-    /// <summary>Replaces the person's identifiers in records that are kept. It identifies no one.</summary>
+    /// <summary>Replaces the person's IDs in records that are kept.</summary>
     public const string ErasedUser = "erased-user";
 
-    /// <summary>Fields of tenant records that can point to a person: one identifier each.</summary>
+    /// <summary>Tenant record fields that hold one person ID.</summary>
     public static readonly string[] OwnershipFields = ["created_by", "updated_by", "reverted_by", "participant_id"];
 
-    /// <summary>Fields of tenant records that list people, such as an agent's access lists.</summary>
+    /// <summary>Tenant record fields that hold a list of person IDs.</summary>
     public static readonly string[] OwnershipArrayFields = ["owner_access", "read_access", "write_access"];
 
     private static readonly CollectionRules FullDelete = new(ExportShape.Full, ErasureAction.Delete);
@@ -112,7 +108,7 @@ internal static class MongoPersonalDataContributors
                 ["logs"] = FullDelete,
                 ["activity_history"] = FullDelete
             },
-            // Usage totals and the audit trail are kept, without the person's identifiers.
+            // Kept for totals and the audit trail, without the person's IDs.
             ["usage"] = new Dictionary<string, CollectionRules>
             {
                 ["usage_metrics"] = new(ExportShape.Full, ErasureAction.Anonymise, PersonFields: ["participant_id"])
@@ -124,7 +120,7 @@ internal static class MongoPersonalDataContributors
             ["webhooks"] = new Dictionary<string, CollectionRules>
             {
                 ["webhook_incomings"] = new(ExportShape.WebhookIncoming, ErasureAction.Delete),
-                // The payload describes what the person did, so the deliveries are deleted, pending ones included.
+                // The payload is about the person, so deliveries are deleted, pending ones too.
                 ["webhook_deliveries"] = FullDelete
             },
             ["credentials"] = new Dictionary<string, CollectionRules>
@@ -133,7 +129,7 @@ internal static class MongoPersonalDataContributors
                 ["certificates"] = FullDelete,
                 ["secret_vault"] = new(ExportShape.WithoutSecrets, ErasureAction.DeleteWithSecretValues, ["encrypted_value"])
             },
-            // Tenant records are never deleted; only the person's identifiers are removed from them.
+            // Tenant records are never deleted, only anonymised.
             ["ownership"] = MongoPersonalDataSources.Areas.Single(area => area.Name == "ownership").Collections
                 .ToDictionary(collection => collection.Name, _ => ReferenceAnonymise),
             ["account"] = new Dictionary<string, CollectionRules>
@@ -142,7 +138,7 @@ internal static class MongoPersonalDataContributors
             }
         };
 
-    /// <summary>Run order of an area: its position in the list, so the account area runs last.</summary>
+    /// <summary>Run order follows the list of areas, so the account runs last.</summary>
     public static int OrderOf(PersonalDataArea area) =>
         (MongoPersonalDataSources.Areas.ToList().IndexOf(area) + 1) * 10;
 }
@@ -152,10 +148,10 @@ internal sealed class MongoPersonalDataContributor : IPersonalDataContributor
 {
     private const string Masked = "***";
 
-    // Fields kept in a Reference export besides the person fields.
+    // Fields kept in a Reference export, besides the person's own IDs.
     private static readonly string[] ReferenceFields = ["_id", "name", "tenant", "tenant_id", "created_at", "updated_at"];
 
-    // Fields that can point to the person. Only the person's own values are kept.
+    // Fields that can hold the person's ID.
     private static readonly string[] PersonFields =
         [.. MongoPersonalDataContributors.OwnershipFields, .. MongoPersonalDataContributors.OwnershipArrayFields];
 
@@ -232,9 +228,8 @@ internal sealed class MongoPersonalDataContributor : IPersonalDataContributor
     }
 
     /// <summary>
-    /// Deletes or anonymises the person's documents, dependents first (for example messages before their threads).
-    /// Every step is idempotent: a document already erased no longer matches the discovery filter, so a retried
-    /// request finds only what is left.
+    /// Deletes or anonymises the person's documents, dependents first (messages before threads). Safe to repeat:
+    /// erased documents no longer match the filter.
     /// </summary>
     public async Task<ContributorErasureResult> EraseAsync(
         PrivacySubject subject, PrivacyScope scope, CancellationToken cancellationToken)
@@ -249,7 +244,7 @@ internal sealed class MongoPersonalDataContributor : IPersonalDataContributor
 
         foreach (var collection in _area.Collections.Reverse())
         {
-            // Built just before erasing, so it reflects what earlier steps left.
+            // Built here so it sees what earlier steps left.
             var filter = await collection.Filter(database, subject, scope, cancellationToken);
             if (filter == null)
             {
@@ -294,8 +289,7 @@ internal sealed class MongoPersonalDataContributor : IPersonalDataContributor
         return new ContributorErasureResult(affected, notes);
     }
 
-    // Messages in the person's threads can come from other participants; only the person's own and unattributed
-    // (agent) messages are exported. Erasure still deletes the whole thread.
+    // Exports only the person's own and agent messages. Erasure still deletes the whole thread.
     private static FilterDefinition<BsonDocument>? ExportFilter(
         FilterDefinition<BsonDocument>? filter, CollectionRules rules, PrivacySubject subject)
     {
@@ -311,7 +305,7 @@ internal sealed class MongoPersonalDataContributor : IPersonalDataContributor
         return PrivacyFilters.All(filter, PrivacyFilters.Either(own));
     }
 
-    // Each field is changed only where it names the person, so other people's identifiers in the record stay.
+    // Changes a field only where it holds the person's ID; other people's IDs stay.
     private static async Task<long> AnonymiseAsync(
         IMongoCollection<BsonDocument> documents,
         FilterDefinition<BsonDocument> filter,
@@ -345,8 +339,7 @@ internal sealed class MongoPersonalDataContributor : IPersonalDataContributor
         return matched;
     }
 
-    // Health checks keep the contact _id as a string. Unlinked before the contacts are deleted, so a retry still
-    // finds the contacts and unlinks them again.
+    // Removes the contacts' IDs from health checks. Runs before the delete, so a retry still finds them.
     private static async Task UnlinkHealthChecksAsync(
         IMongoDatabase database,
         IMongoCollection<BsonDocument> contacts,
@@ -445,7 +438,7 @@ internal sealed class MongoPersonalDataContributor : IPersonalDataContributor
         return document;
     }
 
-    // A tenant admin's export must not show the person's roles in other tenants.
+    // Hides the person's roles in tenants outside the scope.
     private static BsonDocument WithScopedMemberships(BsonDocument document, PrivacySubject subject)
     {
         if (document.TryGetValue("tenant_roles", out var roles) && roles.IsBsonArray)
