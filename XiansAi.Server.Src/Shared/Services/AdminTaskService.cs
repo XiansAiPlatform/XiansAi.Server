@@ -1,4 +1,7 @@
+using System.Text.Json;
 using Shared.Utils;
+using Shared.Exceptions;
+using Temporalio.Api.Enums.V1;
 using Temporalio.Client;
 using Temporalio.Exceptions;
 using Shared.Utils.Services;
@@ -29,6 +32,12 @@ public class AdminTaskInfoResponse
     public DateTime? StartTime { get; set; }
     public DateTime? CloseTime { get; set; }
     public Dictionary<string, object>? Metadata { get; set; }
+
+    /// <summary>
+    /// True when the task is running but no worker answered, so it was rebuilt from history.
+    /// Show it read-only: drafts and actions cannot be delivered until a worker is back.
+    /// </summary>
+    public bool WorkerUnavailable { get; set; }
     
     // Admin-specific fields
     public string? AgentName { get; set; }
@@ -113,6 +122,9 @@ public class AdminTaskService : IAdminTaskService
 
     /// <summary>
     /// Retrieves task information by workflow ID.
+    /// Closed tasks are rebuilt from Temporal history, so they load even when no worker polls the
+    /// task's pinned agent version. Running tasks are queried; when no worker answers, the task is
+    /// rebuilt from history and returned with <see cref="AdminTaskInfoResponse.WorkerUnavailable"/> set.
     /// </summary>
     public async Task<ServiceResult<AdminTaskInfoResponse>> GetTaskById(string workflowId)
     {
@@ -130,101 +142,120 @@ public class AdminTaskService : IAdminTaskService
 
             var workflowHandle = client.GetWorkflowHandle(workflowId);
 
-            // Get workflow description for metadata. This is served by Temporal and does not need a worker.
+            // Served by Temporal, no worker needed.
             var workflowDescription = await workflowHandle.DescribeAsync();
 
-            // Query the task info from the workflow. This is dispatched to a worker on the task queue.
-            var taskInfo = await CallWorkerAsync(
-                workflowId,
-                token => workflowHandle.QueryAsync<object>(
-                    "GetTaskInfo",
-                    Array.Empty<object>(),
-                    new WorkflowQueryOptions
-                    {
-                        Rpc = new RpcOptions { CancellationToken = token, Retry = false }
-                    }));
-            
-            // Parse the task info from the query result
-            var taskInfoJson = System.Text.Json.JsonSerializer.Serialize(taskInfo);
-            var parsedTaskInfo = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(
-                taskInfoJson,
-                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-
-            // Extract values from the parsed task info
-            string? title = parsedTaskInfo.TryGetProperty("Title", out var titleProp) ? titleProp.GetString() : null;
-            string? description = parsedTaskInfo.TryGetProperty("Description", out var descProp) ? descProp.GetString() : null;
-            string descriptionType = (parsedTaskInfo.TryGetProperty("DescriptionType", out var descTypeProp) && descTypeProp.ValueKind == System.Text.Json.JsonValueKind.String ? descTypeProp.GetString() : null) ?? Constants.DefaultTaskDescriptionType;
-            string? initialWork = parsedTaskInfo.TryGetProperty("InitialWork", out var initialWorkProp) ? initialWorkProp.GetString() : null;
-            string? finalWork = parsedTaskInfo.TryGetProperty("FinalWork", out var finalWorkProp) ? finalWorkProp.GetString() : null;
-            string? participantId = parsedTaskInfo.TryGetProperty("ParticipantId", out var partProp) ? partProp.GetString() : null;
-            bool isCompleted = parsedTaskInfo.TryGetProperty("IsCompleted", out var completedProp) && completedProp.GetBoolean();
-            bool timedOut = parsedTaskInfo.TryGetProperty("TimedOut", out var timedOutProp) && timedOutProp.GetBoolean();
-            
-            // Extract action-based fields
-            string? performedAction = parsedTaskInfo.TryGetProperty("PerformedAction", out var actionProp) ? actionProp.GetString() : null;
-            string? comment = parsedTaskInfo.TryGetProperty("Comment", out var commentProp) ? commentProp.GetString() : null;
-            
-            // Extract available actions
-            string[]? availableActions = null;
-            if (parsedTaskInfo.TryGetProperty("AvailableActions", out var actionsProp) && actionsProp.ValueKind == System.Text.Json.JsonValueKind.Array)
+            if (workflowDescription.Status != WorkflowExecutionStatus.Running)
             {
-                availableActions = actionsProp.EnumerateArray()
-                    .Where(a => a.ValueKind == System.Text.Json.JsonValueKind.String)
-                    .Select(a => a.GetString()!)
-                    .ToArray();
+                var closedTask = await BuildFromHistoryAsync(workflowHandle, workflowDescription);
+                _logger.LogInformation("Retrieved closed task {WorkflowId} from history", LogSanitizer.Sanitize(workflowId));
+                return ServiceResult<AdminTaskInfoResponse>.Success(closedTask);
             }
 
-            // Extract metadata if present
-            Dictionary<string, object>? metadata = null;
-            if (parsedTaskInfo.TryGetProperty("Metadata", out var metadataProp) && metadataProp.ValueKind == System.Text.Json.JsonValueKind.Object)
+            AdminTaskInfoResponse response;
+            try
             {
-                metadata = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>(metadataProp.GetRawText());
+                response = await QueryRunningTaskAsync(workflowHandle, workflowDescription);
             }
-
-            // Extract admin-specific fields from workflow memo
-            var agentName = ExtractMemoValue(workflowDescription.Memo, Constants.AgentKey);
-            var activationName = ExtractMemoValue(workflowDescription.Memo, Constants.IdPostfixKey);
-            var tenantId = ExtractMemoValue(workflowDescription.Memo, Constants.TenantIdKey);
-
-            // Build the response with workflow metadata
-            var response = new AdminTaskInfoResponse
+            catch (WorkerUnavailableException ex)
             {
-                WorkflowId = workflowId,
-                RunId = workflowDescription.RunId,
-                Title = title ?? "Untitled Task",
-                Description = description ?? "",
-                DescriptionType = descriptionType,
-                InitialWork = initialWork,
-                FinalWork = finalWork,
-                TimedOut = timedOut,
-                ParticipantId = participantId,
-                WorkflowStatus = workflowDescription.Status.ToString(),
-                Status = workflowDescription.Status.ToString(),
-                IsCompleted = isCompleted,
-                AvailableActions = availableActions,
-                PerformedAction = performedAction,
-                Comment = comment,
-                StartTime = workflowDescription.StartTime,
-                CloseTime = workflowDescription.CloseTime,
-                Metadata = metadata,
-                AgentName = agentName,
-                ActivationName = activationName,
-                TenantId = tenantId
-            };
+                _logger.LogWarning(
+                    "Task worker is not available for {WorkflowId}; returning the task read-only from history. Error: {ErrorMessage}",
+                    LogSanitizer.Sanitize(workflowId),
+                    LogSanitizer.Sanitize(ex.InnerException?.Message ?? ex.Message));
+                response = await BuildFromHistoryAsync(workflowHandle, workflowDescription);
+                response.WorkerUnavailable = true;
+            }
 
             _logger.LogInformation("Successfully retrieved task {WorkflowId}", LogSanitizer.Sanitize(workflowId));
             return ServiceResult<AdminTaskInfoResponse>.Success(response);
         }
-        catch (WorkerUnavailableException ex)
-        {
-            return WorkerUnavailable<AdminTaskInfoResponse>(workflowId, ex);
-        }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to retrieve task {WorkflowId}. Error: {ErrorMessage}",
-                LogSanitizer.Sanitize(workflowId), LogSanitizer.Sanitize(ex.Message));
-            return ServiceResult<AdminTaskInfoResponse>.BadRequest($"Failed to retrieve task: {ex.Message}");
+            return TaskCallFailed<AdminTaskInfoResponse>(ex, workflowId, "retrieve task");
         }
+    }
+
+    /// <summary>
+    /// Asks the worker for the live task state. Throws <see cref="WorkerUnavailableException"/>
+    /// when no worker answers within <see cref="WorkerCallTimeout"/>.
+    /// </summary>
+    private static async Task<AdminTaskInfoResponse> QueryRunningTaskAsync(
+        WorkflowHandle workflowHandle,
+        WorkflowExecutionDescription workflowDescription)
+    {
+        var taskInfo = await CallWorkerAsync(
+            workflowHandle.Id,
+            token => workflowHandle.QueryAsync<object>(
+                "GetTaskInfo",
+                Array.Empty<object>(),
+                new WorkflowQueryOptions
+                {
+                    Rpc = new RpcOptions { CancellationToken = token, Retry = false }
+                }));
+
+        var taskInfoJson = JsonSerializer.Serialize(taskInfo);
+        var parsedTaskInfo = JsonSerializer.Deserialize<JsonElement>(
+            taskInfoJson,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+        string? title = parsedTaskInfo.TryGetProperty("Title", out var titleProp) ? titleProp.GetString() : null;
+        string? description = parsedTaskInfo.TryGetProperty("Description", out var descProp) ? descProp.GetString() : null;
+        string descriptionType = (parsedTaskInfo.TryGetProperty("DescriptionType", out var descTypeProp) && descTypeProp.ValueKind == JsonValueKind.String ? descTypeProp.GetString() : null) ?? Constants.DefaultTaskDescriptionType;
+        string? participantId = parsedTaskInfo.TryGetProperty("ParticipantId", out var partProp) ? partProp.GetString() : null;
+
+        string[]? availableActions = null;
+        if (parsedTaskInfo.TryGetProperty("AvailableActions", out var actionsProp) && actionsProp.ValueKind == JsonValueKind.Array)
+        {
+            availableActions = actionsProp.EnumerateArray()
+                .Where(a => a.ValueKind == JsonValueKind.String)
+                .Select(a => a.GetString()!)
+                .ToArray();
+        }
+
+        Dictionary<string, object>? metadata = null;
+        if (parsedTaskInfo.TryGetProperty("Metadata", out var metadataProp) && metadataProp.ValueKind == JsonValueKind.Object)
+        {
+            metadata = JsonSerializer.Deserialize<Dictionary<string, object>>(metadataProp.GetRawText());
+        }
+
+        var response = MapWorkflowToTaskInfo(workflowDescription);
+        response.Title = title ?? "Untitled Task";
+        response.Description = description ?? "";
+        response.DescriptionType = descriptionType;
+        response.InitialWork = parsedTaskInfo.TryGetProperty("InitialWork", out var initialWorkProp) ? initialWorkProp.GetString() : null;
+        response.FinalWork = parsedTaskInfo.TryGetProperty("FinalWork", out var finalWorkProp) ? finalWorkProp.GetString() : null;
+        response.ParticipantId = participantId;
+        response.IsCompleted = parsedTaskInfo.TryGetProperty("IsCompleted", out var completedProp) && completedProp.GetBoolean();
+        response.TimedOut = parsedTaskInfo.TryGetProperty("TimedOut", out var timedOutProp) && timedOutProp.GetBoolean();
+        response.AvailableActions = availableActions;
+        response.PerformedAction = parsedTaskInfo.TryGetProperty("PerformedAction", out var actionProp) ? actionProp.GetString() : null;
+        response.Comment = parsedTaskInfo.TryGetProperty("Comment", out var commentProp) ? commentProp.GetString() : null;
+        response.Metadata = metadata;
+        return response;
+    }
+
+    /// <summary>
+    /// Builds the task from the workflow memo and history. Needs no worker.
+    /// </summary>
+    private static async Task<AdminTaskInfoResponse> BuildFromHistoryAsync(
+        WorkflowHandle workflowHandle,
+        WorkflowExecutionDescription workflowDescription)
+    {
+        var state = await TaskHistoryReader.ReadAsync(workflowHandle);
+
+        var response = MapWorkflowToTaskInfo(workflowDescription);
+        response.InitialWork = state.InitialWork;
+        response.FinalWork = state.FinalWork;
+        response.Metadata = state.Metadata;
+        response.PerformedAction = state.PerformedAction;
+        response.Comment = state.Comment;
+        response.IsCompleted = state.IsCompleted;
+        response.TimedOut = state.TimedOut;
+        response.AvailableActions = response.AvailableActions is { Length: > 0 }
+            ? response.AvailableActions
+            : state.AvailableActions;
+        return response;
     }
 
     /// <summary>
@@ -423,7 +454,7 @@ public class AdminTaskService : IAdminTaskService
     /// Maps a Temporal workflow execution to a task info response.
     /// Extracts available actions and admin-specific fields from the workflow memo.
     /// </summary>
-    private AdminTaskInfoResponse MapWorkflowToTaskInfo(WorkflowExecution workflow)
+    private static AdminTaskInfoResponse MapWorkflowToTaskInfo(WorkflowExecution workflow)
     {
         var taskTitle = ExtractMemoValue(workflow.Memo, Constants.TaskTitleKey) ?? "Untitled Task";
         var taskDescription = ExtractMemoValue(workflow.Memo, Constants.TaskDescriptionKey) ?? "";
@@ -790,15 +821,9 @@ public class AdminTaskService : IAdminTaskService
             _logger.LogInformation("Successfully updated draft for task {WorkflowId}", LogSanitizer.Sanitize(workflowId));
             return ServiceResult<object>.Success(new { message = "Draft updated successfully" });
         }
-        catch (WorkerUnavailableException ex)
-        {
-            return WorkerUnavailable<object>(workflowId, ex);
-        }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to update draft for task {WorkflowId}. Error: {ErrorMessage}",
-                LogSanitizer.Sanitize(workflowId), LogSanitizer.Sanitize(ex.Message));
-            return ServiceResult<object>.BadRequest($"Failed to update draft: {ex.Message}");
+            return TaskCallFailed<object>(ex, workflowId, "update draft");
         }
     }
 
@@ -841,15 +866,9 @@ public class AdminTaskService : IAdminTaskService
             _logger.LogInformation("Successfully updated metadata for task {WorkflowId}", LogSanitizer.Sanitize(workflowId));
             return ServiceResult<object>.Success(new { message = "Metadata updated successfully" });
         }
-        catch (WorkerUnavailableException ex)
-        {
-            return WorkerUnavailable<object>(workflowId, ex);
-        }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to update metadata for task {WorkflowId}. Error: {ErrorMessage}",
-                LogSanitizer.Sanitize(workflowId), LogSanitizer.Sanitize(ex.Message));
-            return ServiceResult<object>.BadRequest($"Failed to update metadata: {ex.Message}");
+            return TaskCallFailed<object>(ex, workflowId, "update metadata");
         }
     }
 
@@ -900,15 +919,9 @@ public class AdminTaskService : IAdminTaskService
             _logger.LogInformation("Successfully performed action '{Action}' on task {WorkflowId}", LogSanitizer.Sanitize(action), LogSanitizer.Sanitize(workflowId));
             return ServiceResult<object>.Success(new { message = $"Action '{action}' performed successfully" });
         }
-        catch (WorkerUnavailableException ex)
-        {
-            return WorkerUnavailable<object>(workflowId, ex);
-        }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to perform action '{Action}' on task {WorkflowId}. Error: {ErrorMessage}",
-                LogSanitizer.Sanitize(action), LogSanitizer.Sanitize(workflowId), LogSanitizer.Sanitize(ex.Message));
-            return ServiceResult<object>.BadRequest($"Failed to perform action: {ex.Message}");
+            return TaskCallFailed<object>(ex, workflowId, "perform action");
         }
     }
 
@@ -945,11 +958,40 @@ public class AdminTaskService : IAdminTaskService
     internal ServiceResult<T> WorkerUnavailable<T>(string workflowId, Exception ex)
     {
         _logger.LogWarning(
-            ex,
             "Task worker is not available for {WorkflowId}. Error: {ErrorMessage}",
             LogSanitizer.Sanitize(workflowId),
             LogSanitizer.Sanitize(ex.InnerException?.Message ?? ex.Message));
-        return ServiceResult<T>.RequestTimeout(WorkerUnavailableMessage);
+        return ServiceResult<T>.ServiceUnavailable(WorkerUnavailableMessage);
+    }
+
+    /// <summary>
+    /// Maps a failed task read or signal to a status code and logs it once:
+    /// no worker → 503, closed workflow → 409, unknown workflow → 404, malformed ID → 400, anything else → 500.
+    /// </summary>
+    internal ServiceResult<T> TaskCallFailed<T>(Exception ex, string workflowId, string operation)
+    {
+        switch (ex)
+        {
+            case WorkerUnavailableException:
+                return WorkerUnavailable<T>(workflowId, ex);
+            case RpcException { Code: RpcException.StatusCode.NotFound } closed
+                when closed.Message.Contains("already completed", StringComparison.OrdinalIgnoreCase):
+                _logger.LogInformation("Task {WorkflowId} is already closed; cannot {Operation}",
+                    LogSanitizer.Sanitize(workflowId), operation);
+                return ServiceResult<T>.Conflict("Task is already closed");
+            case RpcException { Code: RpcException.StatusCode.NotFound }:
+                _logger.LogInformation("Task {WorkflowId} not found while trying to {Operation}",
+                    LogSanitizer.Sanitize(workflowId), operation);
+                return ServiceResult<T>.NotFound("Task not found");
+            case InvalidWorkflowIdentifierException:
+                _logger.LogWarning("Invalid task ID {WorkflowId}: {ErrorMessage}",
+                    LogSanitizer.Sanitize(workflowId), LogSanitizer.Sanitize(ex.Message));
+                return ServiceResult<T>.BadRequest($"Invalid task ID: {ex.Message}");
+            default:
+                _logger.LogError(ex, "Failed to {Operation} for task {WorkflowId}. Error: {ErrorMessage}",
+                    operation, LogSanitizer.Sanitize(workflowId), LogSanitizer.Sanitize(ex.Message));
+                return ServiceResult<T>.InternalServerError($"Failed to {operation}");
+        }
     }
 
     /// <summary>
@@ -1005,7 +1047,7 @@ public class AdminTaskService : IAdminTaskService
     /// <summary>
     /// Extracts a value from the workflow memo dictionary.
     /// </summary>
-    private string? ExtractMemoValue(IReadOnlyDictionary<string, Temporalio.Converters.IEncodedRawValue> memo, string key)
+    private static string? ExtractMemoValue(IReadOnlyDictionary<string, Temporalio.Converters.IEncodedRawValue> memo, string key)
     {
         return TemporalMemoDecoder.GetString(memo, key);
     }

@@ -11,6 +11,7 @@ public enum StatusCode
     Conflict = 409,
     RequestTimeout = 408,
     InternalServerError = 500,
+    ServiceUnavailable = 503,
 }
 
 /// <summary>
@@ -73,6 +74,11 @@ public class ServiceResult<T>
     }
 
     public static ServiceResult<T> InternalServerError(string errorMessage, StatusCode statusCode = StatusCode.InternalServerError)
+    {
+        return new ServiceResult<T>(false, default, errorMessage, statusCode);
+    }
+
+    public static ServiceResult<T> ServiceUnavailable(string errorMessage, StatusCode statusCode = StatusCode.ServiceUnavailable)
     {
         return new ServiceResult<T>(false, default, errorMessage, statusCode);
     }
