@@ -3,6 +3,7 @@ using Shared.Utils.Services;
 using Microsoft.AspNetCore.Mvc;
 using Features.WebApi.Models;
 using Features.AdminApi.Auth;
+using Temporalio.Api.Enums.V1;
 
 namespace Features.AdminApi.Endpoints;
 
@@ -82,7 +83,7 @@ public static class AdminTaskEndpoints
         .Produces<AdminTaskInfoResponse>()
         .Produces(StatusCodes.Status400BadRequest)
         .Produces(StatusCodes.Status404NotFound)
-        .Produces(StatusCodes.Status408RequestTimeout)
+        .Produces(StatusCodes.Status500InternalServerError)
         .WithName("GetTask")
         .RequireCapability(CapabilityActions.TenantTasksGet);
 
@@ -105,7 +106,9 @@ public static class AdminTaskEndpoints
         .Produces<object>()
         .Produces(StatusCodes.Status400BadRequest)
         .Produces(StatusCodes.Status404NotFound)
-        .Produces(StatusCodes.Status408RequestTimeout)
+        .Produces(StatusCodes.Status409Conflict)
+        .Produces(StatusCodes.Status500InternalServerError)
+        .Produces(StatusCodes.Status503ServiceUnavailable)
         .WithName("UpdateTaskDraft")
         .RequireCapability(CapabilityActions.TenantTasksUpdateDraft);
 
@@ -128,7 +131,9 @@ public static class AdminTaskEndpoints
         .Produces<object>()
         .Produces(StatusCodes.Status400BadRequest)
         .Produces(StatusCodes.Status404NotFound)
-        .Produces(StatusCodes.Status408RequestTimeout)
+        .Produces(StatusCodes.Status409Conflict)
+        .Produces(StatusCodes.Status500InternalServerError)
+        .Produces(StatusCodes.Status503ServiceUnavailable)
         .WithName("UpdateTaskMetadata")
         .RequireCapability(CapabilityActions.TenantTasksUpdateMetadata);
 
@@ -151,7 +156,9 @@ public static class AdminTaskEndpoints
         .Produces<object>()
         .Produces(StatusCodes.Status400BadRequest)
         .Produces(StatusCodes.Status404NotFound)
-        .Produces(StatusCodes.Status408RequestTimeout)
+        .Produces(StatusCodes.Status409Conflict)
+        .Produces(StatusCodes.Status500InternalServerError)
+        .Produces(StatusCodes.Status503ServiceUnavailable)
         .WithName("PerformTaskAction")
         .RequireCapability(CapabilityActions.TenantTasksPerformAction);
     }
@@ -176,6 +183,15 @@ public static class AdminTaskEndpoints
         if (task.Data?.TenantId != tenantId)
         {
             return Results.NotFound(new { message = "Task not found in the specified tenant" });
+        }
+        if (task.Data.WorkflowStatus != nameof(WorkflowExecutionStatus.Running))
+        {
+            return Results.Json(new { error = "Task is already closed" }, statusCode: StatusCodes.Status409Conflict);
+        }
+        if (task.Data.WorkerUnavailable)
+        {
+            // Fail fast instead of waiting for the signal timeout.
+            return Results.Json(new { error = AdminTaskService.WorkerUnavailableMessage }, statusCode: StatusCodes.Status503ServiceUnavailable);
         }
         return null;
     }

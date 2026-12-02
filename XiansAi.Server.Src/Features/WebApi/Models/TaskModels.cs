@@ -36,6 +36,11 @@ public class TaskInfoResponse
     public DateTime? StartTime { get; set; }
     public DateTime? CloseTime { get; set; }
     public Dictionary<string, object>? Metadata { get; set; }
+
+    /// <summary>
+    /// True when the task is running but its worker is not available. Show the task read-only.
+    /// </summary>
+    public bool WorkerUnavailable { get; set; }
 }
 
 /// <summary>
