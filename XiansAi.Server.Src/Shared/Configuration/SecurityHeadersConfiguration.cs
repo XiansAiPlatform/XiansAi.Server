@@ -86,16 +86,16 @@ public static class SecurityHeadersConfiguration
     /// Builds a strict production Content Security Policy.
     /// Restricts resource loading to prevent XSS attacks.
     /// </summary>
-    private static string BuildProductionCspPolicy()
+    internal static string BuildProductionCspPolicy()
     {
         return string.Join("; ", new[]
         {
             "default-src 'self'",
             "script-src 'self'", // Only allow scripts from same origin
             "style-src 'self'", // Only allow styles from same origin
-            "img-src 'self' data: https:", // Allow images from self, data URIs, and HTTPS sources
+            "img-src 'self' data:", // Own images plus data: URIs (Swagger UI icons); no arbitrary HTTPS hosts
             "font-src 'self'", // Only allow fonts from same origin
-            "connect-src 'self' wss: https:", // Allow secure WebSocket and HTTPS connections
+            "connect-src 'self'", // Same-origin XHR/fetch/WebSocket only ('self' covers wss:// to this host)
             "frame-ancestors 'none'", // Prevent embedding in iframes
             "base-uri 'self'", // Restrict base tag URLs
             "form-action 'self'", // Restrict form submissions to same origin
