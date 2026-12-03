@@ -47,6 +47,8 @@ internal enum ErasureAction
     DeleteWithAccount
 }
 
+/// <param name="Export">How the collection's documents appear in an export.</param>
+/// <param name="Erasure">How the collection's documents are erased.</param>
 /// <param name="SecretFields">Fields left out of the export.</param>
 /// <param name="PersonFields">Fields holding one person ID, anonymised on erasure.</param>
 /// <param name="PersonArrayFields">Fields holding a list of person IDs; the person is removed on erasure.</param>
