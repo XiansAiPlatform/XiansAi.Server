@@ -179,9 +179,9 @@ public class AdminApiTemporalHealthCheckSchedulerTests : AdminApiTemporalIntegra
             Assert.Equal("running", gitEvents.GetProperty("status").GetString());
             Assert.Equal(
                 ["github-push", "health-ping"],
-                gitEvents.GetProperty("methods").EnumerateArray().Select(m => m.GetProperty("name").GetString()).ToArray());
+                gitEvents.GetProperty("methods").EnumerateArray().Select(m => m.GetProperty("name").GetString()!).ToArray());
             Assert.True(gitEvents.GetProperty("isBuiltIn").GetBoolean());
-            Assert.Equal(["github-push"], gitEvents.GetProperty("webhooks").EnumerateArray().Select(w => w.GetString()).ToArray());
+            Assert.Equal(["github-push"], gitEvents.GetProperty("webhooks").EnumerateArray().Select(w => w.GetString()!).ToArray());
 
             var chat = targets[ShortFlow(chatFlow.WorkflowType)];
             Assert.Equal("notRunning", chat.GetProperty("status").GetString());
