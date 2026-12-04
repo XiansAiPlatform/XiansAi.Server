@@ -127,6 +127,7 @@ public class PrivacyOptionsTests
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPrivacyRequestRepository));
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPrivacySubjectResolver));
         Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPseudonymiser));
+        Assert.DoesNotContain(services, d => d.ServiceType == typeof(IPrivacySubjectHasher));
     }
 
     [Fact]
@@ -138,6 +139,7 @@ public class PrivacyOptionsTests
         Assert.Contains(services, d => d.ServiceType == typeof(IPrivacyRequestRepository));
         Assert.Contains(services, d => d.ServiceType == typeof(IPrivacySubjectResolver));
         Assert.Contains(services, d => d.ServiceType == typeof(IPseudonymiser));
+        Assert.Contains(services, d => d.ServiceType == typeof(IPrivacySubjectHasher));
     }
 
     [Fact]

@@ -183,7 +183,11 @@ public class PrivacyRequest
     [BsonElement("requested_by")]
     public required PrivacyRequester RequestedBy { get; set; }
 
-    /// <summary>HMAC of the subject's primary identifier. Kept after the plain identifiers are scrubbed.</summary>
+    /// <summary>
+    /// HMAC of the person's key from <c>IPrivacySubjectResolver.ResolveKeyAsync</c>, computed by
+    /// <c>IPrivacySubjectHasher</c>. The same however the person was named. Set once at create and kept after the plain
+    /// identifiers are scrubbed.
+    /// </summary>
     [BsonElement("subject_hash")]
     public required string SubjectHash { get; set; }
 

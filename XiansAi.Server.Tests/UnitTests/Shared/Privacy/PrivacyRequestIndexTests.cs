@@ -51,10 +51,19 @@ public class PrivacyRequestIndexTests
         Assert.Equal(["scope.tenant_ids", "created_at", "status"], index.Keys.Keys);
     }
 
+    [Fact]
+    public void SubjectLookup_SortsByCreationThenFiltersStatus()
+    {
+        var index = Assert.Single(PrivacyRequestIndexes(), index => index.Name == "privacy_request_subject");
+
+        Assert.Equal(["subject_hash", "created_at", "status"], index.Keys.Keys);
+    }
+
     [Theory]
     [InlineData("privacy_request_claim", "status")]
     [InlineData("privacy_request_tenant", "scope.tenant_ids")]
     [InlineData("privacy_request_requester", "requested_by.user_hash")]
+    [InlineData("privacy_request_subject", "subject_hash")]
     public void QueryIndexes_LeadWithTheFilteredField(string name, string firstKey)
     {
         var index = Assert.Single(PrivacyRequestIndexes(), index => index.Name == name);

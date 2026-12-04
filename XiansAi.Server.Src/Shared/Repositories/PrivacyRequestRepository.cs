@@ -31,6 +31,13 @@ public interface IPrivacyRequestRepository
     Task<List<PrivacyRequest>> ListAllAsync(IReadOnlyCollection<PrivacyRequestStatus>? statuses, int limit);
 
     /// <summary>
+    /// A person's open (pending or running) requests, newest first, found by <see cref="PrivacyRequest.SubjectHash"/>.
+    /// With a tenant, returns the requests covering that tenant, including those covering all tenants, because they
+    /// reach that tenant's data too.
+    /// </summary>
+    Task<List<PrivacyRequest>> ListOpenBySubjectAsync(string subjectHash, string? tenantId, int limit);
+
+    /// <summary>
     /// Cancels a request and scrubs its plain identifiers. Succeeds only while it is pending and only for the user
     /// who made it, identified by the pseudonymised user ID.
     /// </summary>
@@ -49,8 +56,11 @@ public interface IPrivacyRequestRepository
     /// </summary>
     Task<List<PrivacyRequest>> ClaimDueBatchAsync(string claimedBy, DateTime now, TimeSpan lease, int batchSize);
 
-    /// <summary>Stores the resolved identifier snapshot and the hash of its primary identifier.</summary>
-    Task<bool> SaveResolvedSubjectAsync(string id, string leaseId, PrivacySubject subject, string subjectHash);
+    /// <summary>
+    /// Stores the resolved identifier snapshot. The subject hash is not touched: it is set once at create, so the
+    /// request can be found by it for its whole life.
+    /// </summary>
+    Task<bool> SaveResolvedSubjectAsync(string id, string leaseId, PrivacySubject subject);
 
     /// <summary>Records one contributor's outcome and notes, replacing any earlier outcome for the same contributor.</summary>
     Task<bool> RecordResultAsync(string id, string leaseId, PrivacyContributorResult result);
@@ -132,6 +142,20 @@ public class PrivacyRequestRepository : IPrivacyRequestRepository
         return ListAsync(StatusFilter(statuses), limit, "ListPrivacyRequests");
     }
 
+    public Task<List<PrivacyRequest>> ListOpenBySubjectAsync(string subjectHash, string? tenantId, int limit)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(subjectHash);
+
+        var filter = Filter.Eq(r => r.SubjectHash, subjectHash)
+                     & StatusFilter([PrivacyRequestStatus.Pending, PrivacyRequestStatus.Running]);
+        if (tenantId != null)
+        {
+            filter &= Filter.AnyEq(r => r.Scope.TenantIds, tenantId) | Filter.Eq(r => r.Scope.AllTenants, true);
+        }
+
+        return ListAsync(filter, limit, "ListOpenPrivacyRequestsBySubject");
+    }
+
     public Task<bool> CancelAsync(string id, string requesterUserHash, DateTime now)
     {
         var filter = Filter.Eq(r => r.Id, id)
@@ -208,15 +232,11 @@ public class PrivacyRequestRepository : IPrivacyRequestRepository
         return claimed;
     }
 
-    public Task<bool> SaveResolvedSubjectAsync(string id, string leaseId, PrivacySubject subject, string subjectHash)
+    public Task<bool> SaveResolvedSubjectAsync(string id, string leaseId, PrivacySubject subject)
     {
         ArgumentNullException.ThrowIfNull(subject);
 
-        var update = Update
-            .Set(r => r.ResolvedSubject, subject)
-            .Set(r => r.SubjectHash, subjectHash);
-
-        return UpdateOneAsync(Held(id, leaseId), update, "SavePrivacyRequestSubject");
+        return UpdateOneAsync(Held(id, leaseId), Update.Set(r => r.ResolvedSubject, subject), "SavePrivacyRequestSubject");
     }
 
     public Task<bool> RecordResultAsync(string id, string leaseId, PrivacyContributorResult result)

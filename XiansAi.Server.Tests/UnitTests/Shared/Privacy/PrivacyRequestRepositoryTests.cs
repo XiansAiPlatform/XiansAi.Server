@@ -45,7 +45,7 @@ public class PrivacyRequestRepositoryTests : IClassFixture<MongoDbFixture>
         Subject = new PrivacySubjectInput { Kind = PrivacySubjectKind.UserId, Value = "keycloak|alice" },
         Scope = new PrivacyScope { TenantIds = tenants.Length == 0 ? ["t1"] : tenants.ToList() },
         RequestedBy = new PrivacyRequester { UserId = requester, UserHash = Hash(requester), ActorType = actor },
-        SubjectHash = "hash-of-input",
+        SubjectHash = "hash-of-subject",
         CreatedAt = Now.AddDays(-8),
         RunAfter = runAfter ?? Now.AddDays(-1)
     };
@@ -348,7 +348,7 @@ public class PrivacyRequestRepositoryTests : IClassFixture<MongoDbFixture>
             UserIds = ["keycloak|alice"],
             Emails = ["alice@example.com"],
             ParticipantIds = ["alice@example.com"]
-        }, "hash-of-primary");
+        });
         var succeeded = Result("conversations", PrivacyContributorStatus.Succeeded, 4);
         succeeded.Notes = ["1 agent left without an owner"];
         await _repository.RecordResultAsync(request.Id, leaseId, succeeded);
@@ -363,7 +363,7 @@ public class PrivacyRequestRepositoryTests : IClassFixture<MongoDbFixture>
         Assert.Null(stored.ResolvedSubject);
         Assert.Null(stored.RequestedBy.UserId);
         Assert.Equal(PrivacyActorType.Self, stored.RequestedBy.ActorType);
-        Assert.Equal("hash-of-primary", stored.SubjectHash);
+        Assert.Equal("hash-of-subject", stored.SubjectHash);
         Assert.Equal(["t1"], stored.Scope.TenantIds);
         Assert.Equal(["1 agent left without an owner"], Assert.Single(stored.Results).Notes);
         Assert.Equal([request.Id], (await _repository.ListByRequesterAsync(Hash("keycloak|alice"), 50)).Select(r => r.Id));
@@ -413,5 +413,90 @@ public class PrivacyRequestRepositoryTests : IClassFixture<MongoDbFixture>
         Assert.Equal([own.Id],
             (await _repository.ListByTenantAsync("t2", [PrivacyRequestStatus.Pending], 50)).Select(r => r.Id));
         Assert.Equal(3, (await _repository.ListAllAsync(null, 50)).Count);
+    }
+
+    [Fact]
+    public async Task SaveResolvedSubject_KeepsTheHashSetAtCreate()
+    {
+        var request = await InsertAsync(NewErasure());
+        var leaseId = (await ClaimOneAsync()).LeaseId!;
+
+        Assert.True(await _repository.SaveResolvedSubjectAsync(request.Id, leaseId, new PrivacySubject { UserIds = ["keycloak|alice"] }));
+
+        var stored = (await _repository.GetByIdAsync(request.Id))!;
+        Assert.Equal("hash-of-subject", stored.SubjectHash);
+        Assert.Equal(["keycloak|alice"], stored.ResolvedSubject!.UserIds);
+    }
+
+    [Fact]
+    public async Task OpenBySubject_ReturnsPendingAndRunningOnly()
+    {
+        var running = await InsertAsync(NewErasure());
+        await ClaimOneAsync();
+
+        var completed = await InsertAsync(NewErasure());
+        await _repository.CompleteAsync(completed.Id, (await ClaimOneAsync()).LeaseId!, Now);
+
+        var failed = await InsertAsync(NewErasure());
+        await _repository.FailAsync(failed.Id, (await ClaimOneAsync()).LeaseId!, Now, "PrivacyRequestException");
+
+        var pending = await InsertAsync(NewErasure(runAfter: Now.AddDays(5)));
+        var cancelled = await InsertAsync(NewErasure(runAfter: Now.AddDays(5)));
+        await _repository.CancelAsync(cancelled.Id, Hash("keycloak|alice"), Now);
+
+        var open = await _repository.ListOpenBySubjectAsync("hash-of-subject", null, 50);
+
+        Assert.Equal(new[] { pending.Id, running.Id }.Order(), open.Select(r => r.Id).Order());
+    }
+
+    [Fact]
+    public async Task OpenBySubject_IgnoresOtherSubjects()
+    {
+        var own = await InsertAsync(NewErasure());
+        var other = NewErasure();
+        other.SubjectHash = "hash-of-someone-else";
+        await InsertAsync(other);
+
+        Assert.Equal([own.Id], (await _repository.ListOpenBySubjectAsync("hash-of-subject", null, 50)).Select(r => r.Id));
+    }
+
+    [Fact]
+    public async Task OpenBySubject_WithATenant_IncludesRequestsCoveringAllTenants()
+    {
+        var inTenant = await InsertAsync(NewErasure(tenants: ["t1", "t2"]));
+        var allTenants = NewErasure(actor: PrivacyActorType.SysAdmin, tenants: ["t9"]);
+        allTenants.Scope.AllTenants = true;
+        await InsertAsync(allTenants);
+        await InsertAsync(NewErasure(tenants: ["t3"]));
+
+        var open = await _repository.ListOpenBySubjectAsync("hash-of-subject", "t2", 50);
+
+        Assert.Equal(new[] { inTenant.Id, allTenants.Id }.Order(), open.Select(r => r.Id).Order());
+        Assert.Equal(3, (await _repository.ListOpenBySubjectAsync("hash-of-subject", null, 50)).Count);
+    }
+
+    [Fact]
+    public async Task OpenBySubject_IsNewestFirstAndLimited()
+    {
+        var oldest = NewErasure();
+        oldest.CreatedAt = Now.AddDays(-3);
+        var middle = NewErasure();
+        middle.CreatedAt = Now.AddDays(-2);
+        var newest = NewErasure();
+        newest.CreatedAt = Now.AddDays(-1);
+        foreach (var request in new[] { middle, oldest, newest })
+        {
+            await InsertAsync(request);
+        }
+
+        Assert.Equal([newest.Id, middle.Id], (await _repository.ListOpenBySubjectAsync("hash-of-subject", null, 2)).Select(r => r.Id));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task OpenBySubject_WithBlankHash_Throws(string hash)
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => _repository.ListOpenBySubjectAsync(hash, null, 50));
     }
 }
