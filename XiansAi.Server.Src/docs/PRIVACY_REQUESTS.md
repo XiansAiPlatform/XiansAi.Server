@@ -26,7 +26,7 @@ Everything is off unless `Privacy:Enabled` is `true`.
 | `ZipExportWriter` | `IExportWriter` that streams entries into a ZIP archive |
 | `IPseudonymiser` | HMAC-SHA256 of an identifier, used for the hashes kept on a request |
 | `IPrivacySubjectHasher` | The request's `subject_hash`: the same however the person is named |
-| `IPrivacyAccessResolver` | Works out who is asking (`X-On-Behalf-Of`) and the scope they may cover |
+| `IPrivacyAccessResolver` | Works out who is asking (the authenticated caller; `X-On-Behalf-Of` can only narrow) and the scope they may cover |
 | `IPrivacyRequestService` | Creates every request: hashes the subject, runs the open-request check, stores erasures |
 | `IPrivacyOpenRequestGuard` | The open-request check. The default allows everything until the one-open-request guard replaces it |
 | `PrivacyRequestWorker` | Background worker that claims due erasures and retries or fails them |
@@ -294,9 +294,20 @@ may cover only, a different account. The open-request guard still refuses a new 
 
 ## Who may make a request
 
-`IPrivacyAccessResolver` works out the requester from the `X-On-Behalf-Of` header (set by `AdminOnBehalfOfBinder`)
-and the scope the request may cover. The requester is looked up by user ID or email; an unknown or locked-out
-requester is refused.
+`IPrivacyAccessResolver` works out the requester and the scope the request may cover. Endpoints pass
+`PrivacyCaller.From(tenantContext)`.
+
+**Authority comes only from the authenticated caller**: the owner of the Admin API key, or the user of the verified ID
+token. An unknown or locked-out caller is refused. `X-On-Behalf-Of` (set by `AdminOnBehalfOfBinder`, Admin API key
+callers only) is attribution, not proof of identity, so it can only narrow a request:
+
+- When it names someone other than the caller, that person (looked up by user ID or email) is recorded as the
+  requester, and the rules below must allow the request for **both** of them.
+- The caller must cover at least the named person's scope. A tenant admin's key can't act for someone whose request
+  would cover all tenants, so that is refused, not quietly narrowed.
+- An unknown or locked-out named person is refused.
+
+So a key can never claim to be the person, or a system admin, to get more than its owner could do alone.
 
 | Requester | How it is recognised | Scope | Erasure deletes the account |
 |---|---|---|---|

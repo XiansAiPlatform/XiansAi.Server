@@ -1,13 +1,18 @@
+using Shared.Auth;
 using Shared.Data.Models;
 using Shared.Repositories;
 
 namespace Shared.Services.Privacy;
 
 /// <summary>
-/// Works out who is asking for a privacy request and what they may cover. The requester is the identity in the
-/// <c>X-On-Behalf-Of</c> header (see <c>AdminOnBehalfOfBinder</c>).
+/// Works out who is asking for a privacy request and what they may cover.
 /// </summary>
 /// <remarks>
+/// Authority comes only from the authenticated caller: the owner of the Admin API key, or the user of the verified ID
+/// token. <c>X-On-Behalf-Of</c> (see <c>AdminOnBehalfOfBinder</c>) is attribution, not proof of identity, so it can
+/// only narrow a request, never widen it. When it names someone else, that person is recorded as the requester and
+/// both they and the authenticated caller must be allowed the request; the caller must cover at least the scope the
+/// named person gets.
 /// <list type="table">
 /// <listheader><term>Requester</term><description>Scope</description></listheader>
 /// <item><term>The person themselves (<c>Self</c>)</term><description>All tenants; an erasure deletes the account</description></item>
@@ -18,12 +23,32 @@ namespace Shared.Services.Privacy;
 /// </remarks>
 public interface IPrivacyAccessResolver
 {
-    /// <param name="onBehalfOf">The requester's user ID or email, from <c>X-On-Behalf-Of</c>.</param>
+    /// <param name="caller">Who is calling, from the authenticated request.</param>
     /// <param name="subject">The person the request is about.</param>
     /// <param name="tenantIds">The tenants asked for. Required for a tenant admin; kept for listing otherwise.</param>
     /// <param name="cancellationToken">Cancels the lookups.</param>
     Task<PrivacyAccess> ResolveAsync(
-        string? onBehalfOf, PrivacySubjectInput subject, IReadOnlyCollection<string>? tenantIds, CancellationToken cancellationToken);
+        PrivacyCaller caller, PrivacySubjectInput subject, IReadOnlyCollection<string>? tenantIds, CancellationToken cancellationToken);
+}
+
+/// <summary>The caller of a privacy request.</summary>
+/// <param name="AuthenticatedUserId">
+/// The user the request authenticated as: the API key's owner or the ID token's user. Never taken from a header.
+/// </param>
+/// <param name="OnBehalfOf">
+/// The person a trusted client says it acts for (<c>X-On-Behalf-Of</c>), or null. Unverified.
+/// </param>
+public sealed record PrivacyCaller(string? AuthenticatedUserId, string? OnBehalfOf)
+{
+    /// <summary>
+    /// Builds the caller from the request's tenant context. <see cref="ITenantContext.OnBehalfOf"/> is set only for
+    /// Admin API key callers, so an ID-token caller always acts as themselves.
+    /// </summary>
+    public static PrivacyCaller From(ITenantContext tenantContext)
+    {
+        ArgumentNullException.ThrowIfNull(tenantContext);
+        return new PrivacyCaller(tenantContext.LoggedInUser, tenantContext.OnBehalfOf);
+    }
 }
 
 public enum PrivacyAccessOutcome
@@ -64,21 +89,22 @@ public sealed class PrivacyAccessResolver : IPrivacyAccessResolver
     }
 
     public async Task<PrivacyAccess> ResolveAsync(
-        string? onBehalfOf, PrivacySubjectInput subject, IReadOnlyCollection<string>? tenantIds, CancellationToken cancellationToken)
+        PrivacyCaller caller, PrivacySubjectInput subject, IReadOnlyCollection<string>? tenantIds, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(caller);
         ArgumentNullException.ThrowIfNull(subject);
         if (string.IsNullOrWhiteSpace(subject.Value))
         {
             return PrivacyAccess.Invalid("The subject is required.");
         }
 
-        if (string.IsNullOrWhiteSpace(onBehalfOf))
+        if (string.IsNullOrWhiteSpace(caller.AuthenticatedUserId))
         {
             return PrivacyAccess.Forbidden("The requester is not known.");
         }
 
-        var user = await _userRepository.GetByUserIdOrEmailAsync(onBehalfOf.Trim());
-        if (user == null || user.IsLockedOut)
+        var authenticated = await _userRepository.GetByUserIdAsync(caller.AuthenticatedUserId.Trim());
+        if (authenticated == null || authenticated.IsLockedOut)
         {
             return PrivacyAccess.Forbidden("The requester is not known.");
         }
@@ -88,14 +114,48 @@ public sealed class PrivacyAccessResolver : IPrivacyAccessResolver
             .Select(id => id.Trim())
             .Distinct(StringComparer.Ordinal)
             .ToList();
-
-        // The person is matched by their key, the same one the subject hash uses, so naming oneself by email or by user
-        // ID both count as a request about oneself.
-        var requesterKey = await _subjectResolver.ResolveKeyAsync(
-            new PrivacySubjectInput { Kind = PrivacySubjectKind.UserId, Value = user.UserId }, cancellationToken);
         var subjectKey = await _subjectResolver.ResolveKeyAsync(subject, cancellationToken);
 
-        if (string.Equals(requesterKey, subjectKey, StringComparison.Ordinal))
+        var callerAccess = await DecideAsync(authenticated, subjectKey, tenants, cancellationToken);
+        if (callerAccess.Outcome != PrivacyAccessOutcome.Allowed || string.IsNullOrWhiteSpace(caller.OnBehalfOf))
+        {
+            return callerAccess;
+        }
+
+        // X-On-Behalf-Of is unverified, so the named person must be allowed the request too, and gets no more than
+        // the authenticated caller could do alone.
+        var named = await _userRepository.GetByUserIdOrEmailAsync(caller.OnBehalfOf.Trim());
+        if (named == null || named.IsLockedOut)
+        {
+            return PrivacyAccess.Forbidden("The person the request is made on behalf of is not known.");
+        }
+
+        if (named.UserId == authenticated.UserId)
+        {
+            return callerAccess;
+        }
+
+        var namedAccess = await DecideAsync(named, subjectKey, tenants, cancellationToken);
+        if (namedAccess.Outcome != PrivacyAccessOutcome.Allowed)
+        {
+            return namedAccess;
+        }
+
+        return Covers(callerAccess.Scope!, namedAccess.Scope!)
+            ? namedAccess
+            : PrivacyAccess.Forbidden("The authenticated caller may not make this request.");
+    }
+
+    // What one user may do about the subject, on their own authority.
+    private async Task<PrivacyAccess> DecideAsync(
+        User user, string subjectKey, List<string> tenants, CancellationToken cancellationToken)
+    {
+        // The person is matched by their key, the same one the subject hash uses, so naming oneself by email or by user
+        // ID both count as a request about oneself.
+        var userKey = await _subjectResolver.ResolveKeyAsync(
+            new PrivacySubjectInput { Kind = PrivacySubjectKind.UserId, Value = user.UserId }, cancellationToken);
+
+        if (string.Equals(userKey, subjectKey, StringComparison.Ordinal))
         {
             return Allowed(user, PrivacyActorType.Self, AllTenants(tenants));
         }
@@ -120,6 +180,11 @@ public sealed class PrivacyAccessResolver : IPrivacyAccessResolver
 
         return PrivacyAccess.Forbidden("The requester is not a tenant admin of every requested tenant.");
     }
+
+    // Whether the caller's own scope includes everything the named person's scope covers.
+    private static bool Covers(PrivacyScope caller, PrivacyScope named) =>
+        caller.AllTenants
+        || (!named.AllTenants && !named.IncludeAccount && named.TenantIds.All(caller.TenantIds.Contains));
 
     private PrivacyAccess Allowed(User user, PrivacyActorType actor, PrivacyScope scope)
     {

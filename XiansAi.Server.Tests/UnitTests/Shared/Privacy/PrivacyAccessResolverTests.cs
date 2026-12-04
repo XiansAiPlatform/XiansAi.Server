@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using Shared.Auth;
 using Shared.Configuration;
 using Shared.Data.Models;
 using Shared.Repositories;
@@ -30,6 +31,7 @@ public class PrivacyAccessResolverTests
         _accounts.Add(Account("alice", "alice@example.com"));
         _accounts.Add(Account("sys", "sys@example.com", sysAdmin: true));
         _accounts.Add(Account("admin", "admin@example.com", roles: [("t1", SystemRoles.TenantAdmin), ("t2", SystemRoles.TenantUser)]));
+        _accounts.Add(Account("admin2", "admin2@example.com", roles: [("t1", SystemRoles.TenantAdmin)]));
         _accounts.Add(Account("user", "user@example.com", roles: [("t1", SystemRoles.TenantUser)]));
         _accounts.Add(Account("locked", "locked@example.com", sysAdmin: true, locked: true));
     }
@@ -45,20 +47,27 @@ public class PrivacyAccessResolverTests
         TenantRoles = (roles ?? []).Select(r => new TenantRole { Tenant = r.Tenant, Roles = [r.Role], IsApproved = true }).ToList()
     };
 
-    private Task<PrivacyAccess> ResolveAsync(string? onBehalfOf, string subjectEmail, params string[] tenants)
+    // The caller authenticated as `authenticated`, with no X-On-Behalf-Of.
+    private Task<PrivacyAccess> ResolveAsync(string? authenticated, string subjectEmail, params string[] tenants) =>
+        ResolveAsync(new PrivacyCaller(authenticated, null), subjectEmail, tenants);
+
+    private Task<PrivacyAccess> ResolveAsync(PrivacyCaller caller, string subjectEmail, params string[] tenants)
     {
         var resolver = new PrivacySubjectResolver(
             _users.Object, Mock.Of<ITenantRepository>(), Mock.Of<IConversationRepository>(), Mock.Of<IAppIntegrationRepository>());
         return new PrivacyAccessResolver(_users.Object, resolver, _pseudonymiser).ResolveAsync(
-            onBehalfOf, new PrivacySubjectInput { Kind = PrivacySubjectKind.Email, Value = subjectEmail }, tenants, CancellationToken.None);
+            caller, new PrivacySubjectInput { Kind = PrivacySubjectKind.Email, Value = subjectEmail }, tenants, CancellationToken.None);
     }
 
     [Theory]
-    [InlineData("alice")]
-    [InlineData("alice@example.com")]
-    public async Task ThePersonThemselves_IsSelf_WithAllTenantsAndTheAccount(string onBehalfOf)
+    [InlineData(null)]                  // authenticated as themselves
+    [InlineData("alice")]               // a system admin's key, on behalf of the person by user ID
+    [InlineData("alice@example.com")]   // ... or by email
+    public async Task ThePersonThemselves_IsSelf_WithAllTenantsAndTheAccount(string? onBehalfOf)
     {
-        var access = await ResolveAsync(onBehalfOf, "ALICE@example.com", "t1");
+        var caller = onBehalfOf == null ? new PrivacyCaller("alice", null) : new PrivacyCaller("sys", onBehalfOf);
+
+        var access = await ResolveAsync(caller, "ALICE@example.com", "t1");
 
         Assert.Equal(PrivacyAccessOutcome.Allowed, access.Outcome);
         Assert.Equal(PrivacyActorType.Self, access.Requester!.ActorType);
@@ -123,14 +132,97 @@ public class PrivacyAccessResolverTests
     [InlineData("user")]      // an ordinary member asking about someone else
     [InlineData("nobody")]    // not a known user
     [InlineData("locked")]    // locked out, even as a system admin
-    [InlineData(null)]        // no X-On-Behalf-Of
+    [InlineData(null)]        // not authenticated as a user
     [InlineData("  ")]
-    public async Task AnyoneElse_IsForbidden(string? onBehalfOf)
+    [InlineData("alice@example.com")] // the authenticated identity is a user ID, never matched by email
+    public async Task AnyoneElse_IsForbidden(string? authenticated)
     {
-        var access = await ResolveAsync(onBehalfOf, "alice@example.com", "t1");
+        var access = await ResolveAsync(authenticated, "alice@example.com", "t1");
 
         Assert.Equal(PrivacyAccessOutcome.Forbidden, access.Outcome);
         Assert.False(string.IsNullOrEmpty(access.Reason));
+    }
+
+    [Theory]
+    [InlineData("alice")]               // claims to be the person, to delete their account
+    [InlineData("alice@example.com")]
+    [InlineData("sys")]                 // claims to be a system admin
+    [InlineData("admin")]               // claims to be a tenant admin
+    public async Task OnBehalfOf_NeverWidensTheCallersAccess(string onBehalfOf)
+    {
+        var access = await ResolveAsync(new PrivacyCaller("user", onBehalfOf), "alice@example.com", "t1");
+
+        Assert.Equal(PrivacyAccessOutcome.Forbidden, access.Outcome);
+        Assert.Null(access.Requester);
+    }
+
+    [Fact]
+    public async Task OnBehalfOf_NamedPersonMustAlsoBeAllowed()
+    {
+        var access = await ResolveAsync(new PrivacyCaller("sys", "user"), "alice@example.com", "t1");
+
+        Assert.Equal(PrivacyAccessOutcome.Forbidden, access.Outcome);
+    }
+
+    [Theory]
+    [InlineData("nobody")]
+    [InlineData("locked")]
+    public async Task OnBehalfOf_UnknownOrLockedPerson_IsForbidden(string onBehalfOf)
+    {
+        var access = await ResolveAsync(new PrivacyCaller("sys", onBehalfOf), "alice@example.com", "t1");
+
+        Assert.Equal(PrivacyAccessOutcome.Forbidden, access.Outcome);
+    }
+
+    [Fact]
+    public async Task OnBehalfOf_RecordsTheNamedPerson_WithTheirScope()
+    {
+        var access = await ResolveAsync(new PrivacyCaller("sys", "admin"), "alice@example.com", "t1");
+
+        Assert.Equal(PrivacyAccessOutcome.Allowed, access.Outcome);
+        Assert.Equal("admin", access.Requester!.UserId);
+        Assert.Equal(PrivacyActorType.TenantAdmin, access.Requester.ActorType);
+        Assert.Equal(["t1"], access.Scope!.TenantIds);
+        Assert.False(access.Scope.AllTenants);
+        Assert.False(access.Scope.IncludeAccount);
+    }
+
+    [Fact]
+    public async Task OnBehalfOf_TenantAdminCaller_CanActForAnotherAdminOfTheSameTenant()
+    {
+        var access = await ResolveAsync(new PrivacyCaller("admin", "admin2"), "alice@example.com", "t1");
+
+        Assert.Equal(PrivacyAccessOutcome.Allowed, access.Outcome);
+        Assert.Equal("admin2", access.Requester!.UserId);
+        Assert.False(access.Scope!.AllTenants);
+    }
+
+    [Fact]
+    public async Task OnBehalfOf_TenantAdminCaller_CannotActForTheSubjectAcrossAllTenants()
+    {
+        // The person could erase everything, account included, but the tenant admin's key covers only t1.
+        var access = await ResolveAsync(new PrivacyCaller("admin", "alice"), "alice@example.com", "t1");
+
+        Assert.Equal(PrivacyAccessOutcome.Forbidden, access.Outcome);
+    }
+
+    [Fact]
+    public async Task OnBehalfOf_TheCallerThemselves_IsTheCallersAccess()
+    {
+        var access = await ResolveAsync(new PrivacyCaller("admin", "admin@example.com"), "alice@example.com", "t1");
+
+        Assert.Equal(PrivacyAccessOutcome.Allowed, access.Outcome);
+        Assert.Equal("admin", access.Requester!.UserId);
+    }
+
+    [Fact]
+    public void Caller_IsBuiltFromTheAuthenticatedContext()
+    {
+        var context = new Mock<ITenantContext>();
+        context.SetupGet(c => c.LoggedInUser).Returns("owner");
+        context.SetupGet(c => c.OnBehalfOf).Returns("alice");
+
+        Assert.Equal(new PrivacyCaller("owner", "alice"), PrivacyCaller.From(context.Object));
     }
 
     [Fact]
