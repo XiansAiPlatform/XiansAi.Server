@@ -196,16 +196,17 @@ public class DocumentRepository : IDocumentRepository
                 ? Builders<Document>.Sort.Descending(sortField)
                 : Builders<Document>.Sort.Ascending(sortField);
 
-            var cursor = await MongoRetryHelper.ExecuteWithRetryAsync(
-                async () => await _documents.FindAsync(filter, new FindOptions<Document>
+            // Drain the cursor inside the retry so a lost cursor reissues the whole query.
+            return await MongoRetryHelper.ExecuteWithRetryAsync(async () =>
+            {
+                using var cursor = await _documents.FindAsync(filter, new FindOptions<Document>
                 {
                     Sort = sort,
                     Skip = queryFilter.Skip,
                     Limit = queryFilter.Limit
-                }),
-                _logger);
-
-            return await cursor.ToListAsync();
+                });
+                return await cursor.ToListAsync();
+            }, _logger, operationName: "QueryDocuments");
         }
         catch (Exception ex)
         {
