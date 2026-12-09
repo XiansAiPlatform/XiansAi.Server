@@ -26,7 +26,9 @@ public static class MongoRetryHelper
         CancellationToken cancellationToken = default)
     {
         var baseDelay = TimeSpan.FromMilliseconds(baseDelayMs);
-        
+        // Some callers build the name from request values; strip line breaks before it reaches any log entry.
+        operationName = LogSanitizer.Sanitize(operationName)!;
+
         for (int attempt = 0; attempt <= maxRetries; attempt++)
         {
             try
