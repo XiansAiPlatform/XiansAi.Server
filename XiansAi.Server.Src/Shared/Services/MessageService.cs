@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Configuration;
 using Shared.Auth;
@@ -93,6 +95,31 @@ public class ChatOrDataRequest
     public Dictionary<string, string>? Metadata { get; set; }
 }
 
+/// <summary>
+/// One tool call an agent made, stored so the agent can replay it on a later turn.
+/// Storing the same <see cref="CallId"/> again in the same thread replaces the record.
+/// </summary>
+public class ToolCallRequest
+{
+    private string _participantId = string.Empty;
+
+    public string? WorkflowId { get; set; }
+    public string? WorkflowType { get; set; }
+
+    // Normalized to lowercase, as on every other message request.
+    public string ParticipantId
+    {
+        get => _participantId;
+        set => _participantId = value?.ToLowerInvariant() ?? string.Empty;
+    }
+
+    public string? Scope { get; set; }
+    public string? CallId { get; set; }
+    public string? ToolName { get; set; }
+    public JsonElement? Arguments { get; set; }
+    public JsonElement? Result { get; set; }
+}
+
 public class HandoffRequest
 {
     private string _participantId = string.Empty;
@@ -121,9 +148,22 @@ public interface IMessageService
 {
     Task<ServiceResult<string>> ProcessIncomingMessage(ChatOrDataRequest request, MessageType messageType);
     Task<ServiceResult<string>> ProcessOutgoingMessage(ChatOrDataRequest request, MessageType messageType);
+    /// <summary>
+    /// Stores a tool-call record in the participant's thread, replacing any record with the same
+    /// call id there. Returns the thread id. The record is visible only to agents that ask for it.
+    /// </summary>
+    Task<ServiceResult<string>> ProcessToolCallAsync(ToolCallRequest request);
     Task<ServiceResult<string>> ProcessHandoff(HandoffRequest request);
-    Task<ServiceResult<List<ConversationMessageDto>>> GetThreadHistoryAsync(string workflowId, string participantId, int page, int pageSize, string? scope, bool chatOnly = false, string sortOrder = "desc");
-    Task<ServiceResult<List<ConversationMessageDto>>> GetThreadHistoryAsync(string threadId, int page, int pageSize, string? scope = null, bool chatOnly = false);
+    /// <summary>
+    /// History for a workflow and participant. <paramref name="includeTypes"/> names the message types to
+    /// return; null returns every type except <see cref="MessageType.ToolCall"/>.
+    /// </summary>
+    Task<ServiceResult<List<ConversationMessageDto>>> GetThreadHistoryAsync(string workflowId, string participantId, int page, int pageSize, string? scope, IReadOnlyCollection<MessageType>? includeTypes = null, string sortOrder = "desc");
+    /// <summary>
+    /// History for a thread. <paramref name="includeTypes"/> names the message types to return; null
+    /// returns every type except <see cref="MessageType.ToolCall"/>.
+    /// </summary>
+    Task<ServiceResult<List<ConversationMessageDto>>> GetThreadHistoryAsync(string threadId, int page, int pageSize, string? scope = null, IReadOnlyCollection<MessageType>? includeTypes = null);
     Task<ServiceResult<bool>> DeleteThreadAsync(string workflowId, string participantId);
     Task<ServiceResult<bool>> DeleteMessagesByTopicAsync(string workflowId, string participantId, string? topic);
     Task<ServiceResult<string?>> GetLastTaskIdAsync(string workflowId, string participantId, string? scope = null);
@@ -186,6 +226,8 @@ public class MessageService : IMessageService
     private readonly TimeSpan _heartbeatRetention;
     private readonly TimeSpan _messageRetention;
     private readonly TimeSpan _healthCheckRetention;
+    private readonly TimeSpan _toolCallRetention;
+    private readonly int _toolCallMaxBytes;
 
     public MessageService(
         ILogger<MessageService> logger,
@@ -210,6 +252,8 @@ public class MessageService : IMessageService
         _heartbeatRetention = ConfigDuration.Get(configuration, "Messaging:HeartbeatRetention", logger) ?? TimeSpan.FromHours(1);
         _messageRetention = ConfigDuration.Get(configuration, "Messaging:MessageRetention", logger) ?? TimeSpan.FromDays(180);
         _healthCheckRetention = ConfigDuration.Get(configuration, "Messaging:HealthCheckRetention", logger) ?? TimeSpan.FromDays(1);
+        _toolCallRetention = ConfigDuration.Get(configuration, "Messaging:ToolCallRetention", logger) ?? _messageRetention;
+        _toolCallMaxBytes = configuration.GetValue("Messaging:ToolCallMaxBytes", defaultValue: 65536);
     }
 
     /// <summary>
@@ -306,19 +350,19 @@ public class MessageService : IMessageService
         }
     }
 
-    public async Task<ServiceResult<List<ConversationMessageDto>>> GetThreadHistoryAsync(string threadId, int page, int pageSize, string? scope, bool chatOnly = false)
+    public async Task<ServiceResult<List<ConversationMessageDto>>> GetThreadHistoryAsync(string threadId, int page, int pageSize, string? scope, IReadOnlyCollection<MessageType>? includeTypes = null)
     {
         if (page < 1 || pageSize < 1)
         {
             _logger.LogWarning("Invalid request: page {Page} and pageSize {PageSize} must be greater than 0", page, pageSize);
             return ServiceResult<List<ConversationMessageDto>>.BadRequest("Page and PageSize must be greater than 0");
         }
-        var messages = await _conversationRepository.GetMessagesByThreadIdAsync(_tenantContext.TenantId, threadId, page, pageSize, scope, chatOnly);
+        var messages = await _conversationRepository.GetMessagesByThreadIdAsync(_tenantContext.TenantId, threadId, page, pageSize, scope, includeTypes);
         var withFeedback = await _feedbackService.BuildMessagesWithFeedbackAsync(messages, _tenantContext.TenantId);
         return ServiceResult<List<ConversationMessageDto>>.Success(withFeedback);
     }
 
-    public async Task<ServiceResult<List<ConversationMessageDto>>> GetThreadHistoryAsync(string workflowId, string participantId, int page, int pageSize, string? scope, bool chatOnly = false, string sortOrder = "desc")
+    public async Task<ServiceResult<List<ConversationMessageDto>>> GetThreadHistoryAsync(string workflowId, string participantId, int page, int pageSize, string? scope, IReadOnlyCollection<MessageType>? includeTypes = null, string sortOrder = "desc")
     {
         try
         {
@@ -338,7 +382,7 @@ public class MessageService : IMessageService
             }
 
             // Get messages directly by workflow and participant IDs
-            var messages = await _conversationRepository.GetMessagesByWorkflowAndParticipantAsync(workflowId, participantId, page, pageSize, scope, sortOrder);
+            var messages = await _conversationRepository.GetMessagesByWorkflowAndParticipantAsync(workflowId, participantId, page, pageSize, scope, sortOrder, includeTypes);
 
             _logger.LogInformation("Found {Count} messages for workflowId {WorkflowId}, participant {ParticipantId}", messages.Count, LogSanitizer.Sanitize(workflowId), LogSanitizer.Sanitize(participantId));
 
@@ -434,6 +478,80 @@ public class MessageService : IMessageService
             throw;
         }
     }
+
+    public async Task<ServiceResult<string>> ProcessToolCallAsync(ToolCallRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.CallId) || string.IsNullOrWhiteSpace(request.ToolName))
+        {
+            return ServiceResult<string>.BadRequest("callId and toolName are required");
+        }
+
+        if (string.IsNullOrEmpty(request.ParticipantId))
+        {
+            return ServiceResult<string>.BadRequest("participantId is required");
+        }
+
+        if (string.IsNullOrEmpty(request.WorkflowId) && string.IsNullOrEmpty(request.WorkflowType))
+        {
+            return ServiceResult<string>.BadRequest("WorkflowId or WorkflowType is required");
+        }
+
+        // The agent trims; the server never truncates a record.
+        var payloadBytes = RawJsonBytes(request.Arguments) + RawJsonBytes(request.Result);
+        if (payloadBytes > _toolCallMaxBytes)
+        {
+            _logger.LogWarning("Rejected tool-call record {CallId} for tool {ToolName}: {Bytes} bytes exceeds {MaxBytes}",
+                LogSanitizer.Sanitize(request.CallId), LogSanitizer.Sanitize(request.ToolName), payloadBytes, _toolCallMaxBytes);
+            return ServiceResult<string>.Failure(
+                $"Tool-call record exceeds {_toolCallMaxBytes} bytes", StatusCode.PayloadTooLarge);
+        }
+
+        var threadRequest = new ChatOrDataRequest
+        {
+            ParticipantId = request.ParticipantId,
+            WorkflowId = request.WorkflowId,
+            WorkflowType = request.WorkflowType
+        };
+        var threadId = await CreateOrGetThread(threadRequest);
+
+        var now = DateTime.UtcNow;
+        var message = new ConversationMessage
+        {
+            ThreadId = threadId,
+            TenantId = _tenantContext.TenantId,
+            ParticipantId = request.ParticipantId,
+            Scope = string.IsNullOrWhiteSpace(request.Scope) ? null : request.Scope.Trim(),
+            CreatedAt = now,
+            UpdatedAt = now,
+            CreatedBy = _tenantContext.LoggedInUser,
+            Direction = MessageDirection.Outgoing,
+            Status = MessageStatus.Read,
+            WorkflowId = threadRequest.WorkflowId ?? $"{_tenantContext.TenantId}:{threadRequest.WorkflowType}",
+            WorkflowType = threadRequest.WorkflowType!,
+            MessageType = MessageType.ToolCall,
+            ToolCallId = request.CallId,
+            Data = JsonSerializer.SerializeToElement(new Dictionary<string, object?>
+            {
+                ["callId"] = request.CallId,
+                ["toolName"] = request.ToolName,
+                ["arguments"] = request.Arguments,
+                ["result"] = request.Result
+            }),
+            ExpiresAt = now.Add(_toolCallRetention)
+        };
+
+        var messageId = await _conversationRepository.UpsertToolCallAsync(message);
+
+        // Only the ids and the tool name are logged, never the arguments or the result.
+        _logger.LogInformation("Stored tool-call record {CallId} for tool {ToolName} as message {MessageId} in thread {ThreadId}",
+            LogSanitizer.Sanitize(request.CallId), LogSanitizer.Sanitize(request.ToolName),
+            LogSanitizer.Sanitize(messageId), LogSanitizer.Sanitize(threadId));
+
+        return ServiceResult<string>.Success(threadId);
+    }
+
+    private static int RawJsonBytes(JsonElement? element) =>
+        element is { } value ? Encoding.UTF8.GetByteCount(value.GetRawText()) : 0;
 
     public async Task<ServiceResult<string>> ProcessIncomingMessage(ChatOrDataRequest request, MessageType messageType)
     {
