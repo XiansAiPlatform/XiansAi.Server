@@ -10,6 +10,7 @@ public enum StatusCode
     NotFound = 404,
     Conflict = 409,
     RequestTimeout = 408,
+    PayloadTooLarge = 413,
     InternalServerError = 500,
     ServiceUnavailable = 503,
 }

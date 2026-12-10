@@ -234,7 +234,8 @@ public sealed class FeedbackQueryService : IFeedbackQueryService
             }
 
             var contextMessages = await _conversationRepository.GetThreadContextAroundMessageAsync(
-                tenantId, feedback.ThreadId, feedback.MessageId, contextBefore, contextAfter, chatOnly);
+                tenantId, feedback.ThreadId, feedback.MessageId, contextBefore, contextAfter,
+                chatOnly ? MessageTypeFilter.ChatOnly : null);
 
             // Attach any existing feedback to the context messages so the admin sees ratings inline.
             var messages = await _feedbackService.BuildMessagesWithFeedbackAsync(contextMessages, tenantId);

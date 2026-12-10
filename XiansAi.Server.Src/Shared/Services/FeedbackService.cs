@@ -99,7 +99,8 @@ public class FeedbackService : IFeedbackService
         }
 
         var message = await _conversationRepository.GetMessageByIdAsync(request.MessageId, tenantId);
-        if (message == null)
+        // Tool-call records are agent-only and never shown to a user, so they cannot be rated.
+        if (message == null || message.MessageType == MessageType.ToolCall)
         {
             return ServiceResult<string>.NotFound("Message not found.");
         }
@@ -265,6 +266,7 @@ public class FeedbackService : IFeedbackService
             WorkflowType = source.WorkflowType,
             MessageType = source.MessageType,
             Origin = source.Origin,
+            ToolCallId = source.ToolCallId,
             ExpiresAt = source.ExpiresAt
         };
     }
