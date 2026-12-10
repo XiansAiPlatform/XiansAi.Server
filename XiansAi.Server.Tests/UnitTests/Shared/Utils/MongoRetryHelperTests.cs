@@ -98,6 +98,33 @@ public class MongoRetryHelperTests
         return new MongoWriteException(connectionId, writeError, null, null);
     }
 
+    [Fact]
+    public async Task ExecuteWithRetryAsync_CursorNotFound_IsRetriedAndSucceeds()
+    {
+        var logger = new Mock<ILogger>();
+        logger.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
+        var connectionId = new ConnectionId(new ServerId(new ClusterId(1), new DnsEndPoint("localhost", 27017)));
+        var attempts = 0;
+
+        var result = await MongoRetryHelper.ExecuteWithRetryAsync(
+            () =>
+            {
+                attempts++;
+                if (attempts == 1)
+                {
+                    throw new MongoCursorNotFoundException(connectionId, 1, new BsonDocument());
+                }
+                return Task.FromResult(42);
+            },
+            logger.Object,
+            baseDelayMs: 1,
+            operationName: "QueryDocuments");
+
+        Assert.Equal(42, result);
+        Assert.Equal(2, attempts);
+        VerifyLogged(logger, LogLevel.Error, Times.Never());
+    }
+
     private static void VerifyLogged(Mock<ILogger> logger, LogLevel level, Times times) =>
         logger.Verify(l => l.Log(
             level,

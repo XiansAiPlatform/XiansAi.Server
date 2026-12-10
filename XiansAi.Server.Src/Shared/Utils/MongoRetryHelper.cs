@@ -26,7 +26,9 @@ public static class MongoRetryHelper
         CancellationToken cancellationToken = default)
     {
         var baseDelay = TimeSpan.FromMilliseconds(baseDelayMs);
-        
+        // Some callers build the name from request values; strip line breaks before it reaches any log entry.
+        operationName = LogSanitizer.Sanitize(operationName)!;
+
         for (int attempt = 0; attempt <= maxRetries; attempt++)
         {
             try
@@ -62,6 +64,15 @@ public static class MongoRetryHelper
             {
                 var delay = CalculateConnectionDelay(baseDelay, attempt);
                 logger.LogWarning(ex, "Connection error in {OperationName} on attempt {Attempt}, retrying after {Delay}ms", 
+                    operationName, attempt + 1, delay.TotalMilliseconds);
+                await Task.Delay(delay, cancellationToken);
+                continue;
+            }
+            catch (MongoCursorNotFoundException ex) when (attempt < maxRetries)
+            {
+                // The server dropped the cursor between batches; the read is safe to reissue from the start.
+                var delay = TimeSpan.FromMilliseconds(baseDelay.TotalMilliseconds * Math.Pow(2, attempt));
+                logger.LogWarning(ex, "Cursor not found in {OperationName} on attempt {Attempt}, reissuing the read after {Delay}ms",
                     operationName, attempt + 1, delay.TotalMilliseconds);
                 await Task.Delay(delay, cancellationToken);
                 continue;
