@@ -35,7 +35,7 @@ docker run --rm -v //var/run/docker.sock:/var/run/docker.sock -v trivycache:/roo
 ```
 
 Drop `--severity` and `--ignore-unfixed` for the full report. Use `--pull` when building
-so the scan reflects the current `aspnet:10.0` base image (the .NET runtime and Ubuntu
+so the scan reflects the current `aspnet:10.0-noble-chiseled-extra` base image (the .NET runtime and Ubuntu
 packages come from it, not from this repository).
 
 To scan dependency files and the Dockerfile without building an image:
@@ -47,10 +47,10 @@ docker run --rm -v "${PWD}:/src:ro" -v trivycache:/root/.cache aquasec/trivy:0.6
 ## Fixing findings
 
 - **.NET runtime (`Microsoft.AspNetCore.App.Runtime`, `Microsoft.NETCore.App.Runtime`)**:
-  comes from the `mcr.microsoft.com/dotnet/aspnet:10.0` base image. Rebuild with
+  comes from the `mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled-extra` base image. Rebuild with
   `--pull`; no code change is needed once Microsoft has published the patched image.
-- **Ubuntu packages**: `Dockerfile.production` runs `apt-get upgrade` in the base stage,
-  so a rebuild picks up every published Ubuntu security fix.
+- **Ubuntu packages**: these also come from the base image, which has no package manager.
+  Rebuild with `--pull` once Microsoft has published an image that contains the fix.
 - **NuGet packages**: bump to the lowest fixed version, staying within the current major
   version where possible. For transitive packages, add a direct `PackageReference` pin
   in `XiansAi.Server.csproj` with a comment naming the advisory it fixes.
