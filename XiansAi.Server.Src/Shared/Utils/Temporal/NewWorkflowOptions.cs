@@ -1,4 +1,3 @@
-using Castle.Components.DictionaryAdapter;
 using Shared.Auth;
 using Shared.Utils;
 using Temporalio.Api.Enums.V1;
