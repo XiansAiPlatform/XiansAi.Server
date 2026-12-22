@@ -1,3 +1,4 @@
+using Features.Shared.Configuration;
 using Features.WebApi.Endpoints;
 using Features.WebApi.Repositories;
 using Features.WebApi.Services;
@@ -49,8 +50,7 @@ public static class WebApiConfiguration
     public static WebApplicationBuilder AddWebApiOidcAuth(this WebApplicationBuilder builder)
     {
         var authProvider = builder.Configuration["AuthProvider:Provider"];
-        using var startupLoggerFactory = LoggerFactory.Create(lb =>
-            lb.SetMinimumLevel(LogLevel.Information).AddSimpleConsole());
+        using var startupLoggerFactory = BootstrapLogging.CreateLoggerFactory(builder.Configuration);
         var logger = startupLoggerFactory.CreateLogger<Program>();
 
         if (string.IsNullOrWhiteSpace(authProvider))
