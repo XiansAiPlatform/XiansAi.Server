@@ -20,6 +20,52 @@ namespace Features.AgentApi.Endpoints
         public string? Scope { get; set; }
         public int Page { get; set; }
         public int PageSize { get; set; }
+        /// <summary>
+        /// Comma-separated message types to return, from Chat, Tool, Reasoning and ToolCall
+        /// (case-insensitive). Left out, the endpoint returns what it always has.
+        /// </summary>
+        public string? IncludeTypes { get; set; }
+    }
+
+    public static class HistoryTypeParser
+    {
+        public static readonly string AcceptedTypesMessage =
+            "Accepted types: " + string.Join(", ", MessageTypeFilter.AgentSelectableTypes);
+
+        /// <summary>
+        /// Parses an <c>includeTypes</c> value. Returns null types when the value is absent or blank,
+        /// and an error naming the accepted types when any entry is not one of them.
+        /// </summary>
+        public static bool TryParse(string? value, out IReadOnlyCollection<MessageType>? types, out string? error)
+        {
+            types = null;
+            error = null;
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return true;
+            }
+
+            var parsed = new List<MessageType>();
+            foreach (var entry in value.Split(',', StringSplitOptions.TrimEntries))
+            {
+                var match = MessageTypeFilter.AgentSelectableTypes
+                    .Where(t => string.Equals(t.ToString(), entry, StringComparison.OrdinalIgnoreCase))
+                    .Cast<MessageType?>()
+                    .FirstOrDefault();
+                if (match == null)
+                {
+                    error = $"Unknown message type '{entry}'. {AcceptedTypesMessage}";
+                    return false;
+                }
+                if (!parsed.Contains(match.Value))
+                {
+                    parsed.Add(match.Value);
+                }
+            }
+
+            types = parsed;
+            return true;
+        }
     }
 
     public static class ConversationEndpoints
@@ -56,7 +102,9 @@ namespace Features.AgentApi.Endpoints
             .ProducesProblem(StatusCodes.Status500InternalServerError)
             
         .WithSummary("Get conversation history")
-        .WithDescription("Gets the conversation history for a given conversation thread with pagination support");
+        .WithDescription("Gets the conversation history for a given conversation thread with pagination support. " +
+            "Optional includeTypes (comma-separated: Chat, Tool, Reasoning, ToolCall) selects the message types returned; " +
+            "left out, a threadId request returns chat messages and a workflow + participant request returns every type except ToolCall.");
 
             group.MapGet("/last-task-id", GetLastTaskId)
             .WithName("Get Last Task Id")
@@ -142,6 +190,24 @@ namespace Features.AgentApi.Endpoints
             
         .WithSummary("Process outbound tool execution from Agent")
         .WithDescription("Processes an outbound tool execution message for streaming tool call steps. Delivered via SSE for frontend display of intermediate actions.");
+
+            group.MapPost("/outbound/tool-call", async (
+                [FromBody] ToolCallRequest request,
+                [FromServices] IMessageService messageService) =>
+            {
+                var result = await messageService.ProcessToolCallAsync(request);
+                return result.ToHttpResult();
+            })
+            .WithName("Store Tool Call Record from Agent")
+            .Produces<string>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status413PayloadTooLarge)
+            .ProducesProblem(StatusCodes.Status500InternalServerError)
+
+        .WithSummary("Store a tool-call record from Agent")
+        .WithDescription("Stores one tool call (callId, toolName, arguments, result) in the participant's thread so the agent can read it back " +
+            "with history?includeTypes=...,ToolCall. Storing the same callId again in the thread replaces the record. Never shown to users. " +
+            "Arguments and result together may not exceed Messaging:ToolCallMaxBytes (default 65536); larger records are rejected with 413.");
 
             group.MapPost("/outbound/file", async (
                 [FromBody] ChatOrDataRequest request,
@@ -292,16 +358,23 @@ namespace Features.AgentApi.Endpoints
                 return ServiceResult<List<ConversationMessageDto>>.BadRequest("WorkflowType or WorkflowId is required").ToHttpResult();
             }
                         
+            if (!HistoryTypeParser.TryParse(query.IncludeTypes, out var includeTypes, out var typeError))
+            {
+                return ServiceResult<List<ConversationMessageDto>>.BadRequest(typeError!).ToHttpResult();
+            }
+
             if (query.WorkflowId == null)
             {
                 query.WorkflowId = $"{tenantContext.TenantId}:{query.WorkflowType}";
             }
 
+            // Without includeTypes each branch keeps its long-standing result: the workflow branch
+            // returns every type except ToolCall and the thread branch returns chat only.
             if (string.IsNullOrEmpty(query.ThreadId)) {
-                var result = await messageService.GetThreadHistoryAsync(query.WorkflowId, query.ParticipantId, query.Page, query.PageSize, query.Scope, true);
+                var result = await messageService.GetThreadHistoryAsync(query.WorkflowId, query.ParticipantId, query.Page, query.PageSize, query.Scope, includeTypes);
                 return result.ToHttpResult();
             } else {
-                var result = await messageService.GetThreadHistoryAsync(query.ThreadId, query.Page, query.PageSize, query.Scope, true);
+                var result = await messageService.GetThreadHistoryAsync(query.ThreadId, query.Page, query.PageSize, query.Scope, includeTypes ?? MessageTypeFilter.ChatOnly);
                 return result.ToHttpResult();
             }
             

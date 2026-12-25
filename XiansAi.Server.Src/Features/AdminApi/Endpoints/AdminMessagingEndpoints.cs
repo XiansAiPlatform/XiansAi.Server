@@ -726,7 +726,9 @@ public static class AdminMessagingEndpoints
 
             // When topic is not provided (null) or empty, get messages with null scope (no topic)
             // When topic has a specific value, get messages with that specific scope
-            var result = await messageService.GetThreadHistoryAsync(workflowId, participantId, page, pageSize, topic, chatOnly, normalizedSortOrder);
+            var result = await messageService.GetThreadHistoryAsync(
+                workflowId, participantId, page, pageSize, topic,
+                chatOnly ? MessageTypeFilter.ChatOnly : null, normalizedSortOrder);
             return result.ToHttpResult();
         })
         .WithName("GetHistoryForAdminApi")

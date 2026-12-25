@@ -158,6 +158,16 @@ conversation_message:
   - name: message_type_1
     keys:
       message_type: asc
+  # One tool-call record per call id in a thread: storing the same call id again replaces the
+  # record (#639). Partial, so it holds only ToolCall messages and no other message needs the field.
+  - name: thread_tool_call_lookup
+    keys:
+      tenant_id: asc
+      thread_id: asc
+      tool_call_id: asc
+    unique: true
+    partial_filter:
+      message_type: ToolCall
   # TTL on expires_at: heartbeat messages use 1h, other messages use 180d
   - name: conversation_message_ttl
     keys:
