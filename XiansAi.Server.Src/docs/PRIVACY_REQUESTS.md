@@ -21,10 +21,17 @@ Everything is off unless `Privacy:Enabled` is `true`.
 | `IPersonalDataSource` | Counts a person's records in one data area |
 | `IPersonalDataDiscovery` | Lists every data source holding a person's data, with record counts |
 | `IExportWriter` | Contract for writing export entries (JSON and files) |
-| `IPrivacyExporter` | Streams a person's export as a ZIP: every contributor, then a manifest |
+| `IPrivacyExporter` | Streams a person's export as a ZIP: every contributor, then `README.txt` and a manifest |
+| `PrivacyExportReadme` | Builds the export's `README.txt`, which explains the format and links to the privacy notice |
 | `ZipExportWriter` | `IExportWriter` that streams entries into a ZIP archive |
 | `IPseudonymiser` | HMAC-SHA256 of an identifier, used for the hashes kept on a request |
 | `IPrivacySubjectHasher` | The request's `subject_hash`: the same however the person is named |
+| `IPrivacyAccessResolver` | Works out who is asking (the authenticated caller; `X-On-Behalf-Of` can only narrow) and the scope they may cover |
+| `IPrivacyRequestService` | Creates every request: hashes the subject, runs the open-request check, stores erasures |
+| `IPrivacyOpenRequestGuard` | The open-request check. The default allows everything until the one-open-request guard replaces it |
+| `PrivacyRequestWorker` | Background worker that claims due erasures and retries or fails them |
+| `IPrivacyErasureProcessor` | Runs one erasure: every contributor in order, then a discovery check |
+| `PrivacyEnabledFilter` | Answers `404` on privacy routes while `Privacy:Enabled` is false |
 
 ## Configuration
 
@@ -37,10 +44,17 @@ Settings live under the `Privacy` section. Environment variables use `__` in pla
 | `Privacy:ErasureDelay` | `7d` | Cancellation window before an erasure is due. Uses the server duration format (`7d`, `12h`, `5d 6h`). |
 | `Privacy:PollIntervalSeconds` | `60` | Polling interval, in seconds, for due erasures. |
 | `Privacy:MaxAttempts` | `10` | Attempts allowed for an erasure before it is marked `Failed`. |
+| `Privacy:LeaseDuration` | `30m` | How long a worker holds a claimed erasure. Not extended while it runs, so it must be longer than the slowest erasure. At least `1m`. |
+| `Privacy:BatchSize` | `5` | Erasures claimed per poll, 1 to 100. |
+| `Privacy:RetryBaseDelay` | `1m` | Wait before the first retry. Doubles per attempt. |
+| `Privacy:RetryMaxDelay` | `1h` | Longest wait between retries. Not shorter than `RetryBaseDelay`. |
+| `Privacy:PrivacyNoticeUrl` | none | The operator's privacy notice, linked from the export's `README.txt` (see [The README](#the-readme)). Optional; an absolute `http` or `https` URL. |
 
 When enabled, `IPseudonymiser` (singleton), `IPrivacyRequestRepository`, `IPrivacySubjectResolver`,
-`IPrivacySubjectHasher`, `IPersonalDataDiscovery`, `IPrivacyExporter`, `IPrivacyFieldDecryptor` and one `IPersonalDataContributor` per
-MongoDB data area (scoped) are registered by `SharedServices.AddPrivacyServices`.
+`IPrivacySubjectHasher`, `IPrivacyAccessResolver`, `IPrivacyOpenRequestGuard`, `IPrivacyRequestService`,
+`IPersonalDataDiscovery`, `IPrivacyExporter`, `IPrivacyFieldDecryptor`, `IPrivacyErasureProcessor` and one
+`IPersonalDataContributor` per MongoDB data area (scoped) are registered by `SharedServices.AddPrivacyServices`, and
+the `PrivacyRequestWorker` hosted service is started. While disabled, no worker runs.
 
 ### Startup checks
 
@@ -89,6 +103,7 @@ Procedure:
 Privacy__Enabled=true
 Privacy__PseudonymKey=<secret, at least 32 bytes>
 Privacy__ErasureDelay=7d
+Privacy__PrivacyNoticeUrl=https://example.com/privacy
 ```
 
 ## The request record
@@ -132,7 +147,8 @@ Pending ──claim──▶ Running ──complete──▶ Completed
 - **Open requests by subject** lists a person's `Pending` and `Running` requests by `subject_hash`, newest first.
   With a tenant it returns the requests covering that tenant, including those covering all tenants, because they
   reach that tenant's data too. Exports are recorded already `Completed`, so in practice only erasures are open.
-  The result alone is not enough to refuse or show a request (see [The person's key](#the-persons-key)).
+  The open-request guard refuses on it, but shows the other request only to a caller allowed to see it (see
+  [Decisions](#decisions)).
 - **Record result** replaces the contributor's earlier result, notes included, so repeating it never
   duplicates notes.
 - **Complete** and **cancel** each scrub the plain identifiers in a single update (see below).
@@ -188,6 +204,42 @@ The request record and the pseudonymiser were reviewed against the GDPR requirem
 | The pseudonymiser lowercases every value, user IDs included | Accepted. User IDs that differ only by case are treated as one person |
 | The claim query filters on `type`, and `privacy_request_claim` does not include it | Accepted. Erasures are the only type ever claimable; revisit if claims become slow |
 
+### Decisions
+
+Taken on 2026-12-03 (#714).
+
+**No `PartiallyCompleted` status.** An erasure is either completed or failed. When some areas were erased and the
+rest gave up after `Privacy:MaxAttempts`, the request is `Failed`, and its `results` show which areas succeeded and
+which did not. Reasons:
+
+- An erasure that is only partly done has not met the request (Art. 17), so it needs the same operations follow-up
+  as any other failure. A separate status would suggest otherwise.
+- `Failed` keeps the identifiers for 90 days, which follow-up needs to finish the erasure. A completed-looking status
+  would have to keep them too, against the scrubbing every other closed status does.
+- The per-contributor `results` already carry the detail, including items affected and notes.
+- No new status means no change to the TTL indexes, the scrub on close, the claim query or the request lists.
+
+**One open request per person, across all tenants.** The guard against two requests for the same person running at
+once is keyed on `subject_hash` alone, not on the tenant. Accounts that share one email share a `subject_hash` (see
+[The person's key](#the-persons-key)), so a second account holding the same email is blocked while the first person's
+request is open. This is accepted:
+
+- The resolver already treats every account holding one email as one person, so an erasure for that hash reaches all
+  those accounts' data anyway. A second, concurrent request would act on the same data.
+- The block lasts only while the other request is `Pending` or `Running`, at most the cancellation window plus the
+  processing time. A refused request can be made again once it closes.
+- Keying on the tenant as well would let a tenant-scoped erasure and an all-tenant erasure of the same person run at
+  once, which is exactly the race the guard exists for.
+
+The `409 Conflict` reveals the other request only to a caller allowed to see it:
+
+| Caller | `409` body |
+|---|---|
+| The requester of the open request (same `requested_by.user_hash`) | `{ "existingRequestId": "...", "status": "..." }` |
+| A `SysAdmin` | `{ "existingRequestId": "...", "status": "..." }` |
+| A `TenantAdmin` of a tenant in the open request's `scope.tenant_ids` | `{ "existingRequestId": "...", "status": "..." }` |
+| Anyone else | No ID and no status: only that a request for this person is already open |
+
 ## Identifier resolution
 
 One person can appear under several keys. `PrivacySubjectResolver` collects all of them, limited to the
@@ -236,9 +288,96 @@ For a `Self` request, `requested_by.user_hash` is the hash of the requester's ow
 on one email it can differ from `subject_hash`.
 
 Because accounts holding one email share a key, anyone who signs up with another person's email at a second
-identity provider gets that person's `subject_hash`. Callers of the open-request lookup must therefore not use its
-result alone to refuse a new request or to show an existing one. An open request about the same hash may have been
-made by, and may cover only, a different account. Check who made it and what it covers before acting on it.
+identity provider gets that person's `subject_hash`. An open request about the same hash may have been made by, and
+may cover only, a different account. The open-request guard still refuses a new request on the hash alone (see
+[Decisions](#decisions)), but it never shows the other request to a caller who may not see it.
+
+## Who may make a request
+
+`IPrivacyAccessResolver` works out the requester and the scope the request may cover. Endpoints pass
+`PrivacyCaller.From(tenantContext)`.
+
+**Authority comes only from the authenticated caller**: the owner of the Admin API key, or the user of the verified ID
+token. An unknown or locked-out caller is refused. `X-On-Behalf-Of` (set by `AdminOnBehalfOfBinder`, Admin API key
+callers only) is attribution, not proof of identity, so it can only narrow a request:
+
+- When it names someone other than the caller, that person (looked up by user ID or email) is recorded as the
+  requester, and the rules below must allow the request for **both** of them.
+- The caller must cover at least the named person's scope. A tenant admin's key can't act for someone whose request
+  would cover all tenants, so that is refused, not quietly narrowed.
+- An unknown or locked-out named person is refused.
+
+So a key can never claim to be the person, or a system admin, to get more than its owner could do alone.
+
+| Requester | How it is recognised | Scope | Erasure deletes the account |
+|---|---|---|---|
+| The person themselves (`Self`) | The requester's key equals the subject's key (see [The person's key](#the-persons-key)), so naming oneself by email or by user ID both count | All tenants | Yes |
+| `SysAdmin` | `IsSysAdmin` on the requester's account | All tenants | Yes |
+| `TenantAdmin` | An approved `TenantAdmin` role in **every** requested tenant | The requested tenants only | No, the account is kept |
+| Anyone else | | Refused | |
+
+The outcome is `Allowed` (with the requester and scope to store), `Forbidden` (endpoints answer `403`, for example a
+tenant admin asking for a tenant they do not administer) or `Invalid` (`400`, for example a blank subject, or a tenant
+admin naming no tenant). The tenants named in the request are kept on all-tenant requests too, so the request shows in
+those tenants' request lists. The requester's `user_hash` is the HMAC of their user ID.
+
+The privacy routes carry `PrivacyEnabledFilter`, which answers `404` while `Privacy:Enabled` is false.
+
+## Creating a request
+
+Every request is created by `IPrivacyRequestService`, so no caller sets `subject_hash` itself:
+
+1. Copy the subject (trimmed), the requester and the scope.
+2. Compute `subject_hash` with `IPrivacySubjectHasher`.
+3. Set `created_at` to now, and `run_after` to now plus `Privacy:ErasureDelay` for an erasure, or now for an export.
+4. Run the open-request check, `IPrivacyOpenRequestGuard`. It throws `PrivacyRequestConflictException` to refuse; its
+   `ExistingRequestId` and `ExistingStatus` are set only when the caller may see the other request (see
+   [Decisions](#decisions)).
+5. Store an erasure as `Pending`. An export is returned unstored: it is streamed to the requester and recorded
+   afterwards with `RecordExportDeliveredAsync`.
+
+The open-request check is the one place the one-open-request-per-subject guard plugs in. Until it does, the default
+`AllowAllOpenRequestGuard` allows every request.
+
+`ListFailedAsync` lists failed erasures for operations, for one tenant or for all. They keep plain identifiers and
+expire 90 days after `failed_at`, so they must be followed up within that window.
+
+## Processing erasures
+
+`PrivacyRequestWorker` runs in the background while privacy is enabled. Every `Privacy:PollIntervalSeconds` it claims
+up to `Privacy:BatchSize` due erasures with `ClaimDueBatchAsync`, so no two server instances run the same request, and
+hands each to `IPrivacyErasureProcessor` in its own DI scope.
+
+`PrivacyErasureProcessor` runs one claimed request:
+
+1. **Resolve** the person with `IPrivacySubjectResolver` and store the identifiers (`SaveResolvedSubjectAsync`). A
+   retry reuses the stored identifiers, so it erases the same person even after the account is gone.
+2. **Erase** with every `IPersonalDataContributor`, in `Order`, recording each result. A contributor that already
+   succeeded on an earlier attempt is skipped, so a retry resumes where it stopped. The first failure stops the run,
+   because later contributors rely on the earlier ones (the account runs last).
+3. **Check** with `IPersonalDataDiscovery`: no area may still count records for the person. Anonymised records
+   (`usage`, `audit`, `ownership`) no longer name the person, so they count zero too. The one exception is the
+   `account` area when the account is kept (`include_account` false). An area that still has records gets a failed
+   result, so the next attempt erases it again.
+4. **Complete** the request, which scrubs the plain identifiers.
+
+What the worker does with the outcome:
+
+| Outcome | Worker action |
+|---|---|
+| Completed | Nothing more |
+| Incomplete (a contributor failed, records were left, or an exception) | Retry after `RetryBaseDelay` doubled per attempt, capped at `RetryMaxDelay`, then spread to 50–100% (jitter). After `MaxAttempts` attempts: `Failed` |
+| Rejected (the request can never succeed, such as a shared participant ID) | `Failed` at once |
+| Lease lost | Stop without writing; the worker that holds the request now carries on |
+
+**Leases.** Every write carries the claim's `lease_id`; when one is refused, the worker has lost the request and stops.
+The lease is not extended while an erasure runs, so `Privacy:LeaseDuration` must be longer than the slowest erasure.
+After a crash or restart, the request's lease runs out and the next poll claims it again; the claim counts the attempt,
+so a request that crashes its worker every time still reaches `MaxAttempts`. On shutdown the worker gives a request back
+at once.
+
+**Logs** carry request IDs, counts and durations, never the person's identifiers. Stored and logged errors come from
+`PrivacyErrorText.Describe`.
 
 ## Implementing a contributor
 
@@ -346,11 +485,12 @@ usually the HTTP response. Nothing is stored on the server. The archive holds:
 
 ```text
 <contributor name>/<path>   everything each contributor writes, in ascending Order
+README.txt                  for the person: what the archive holds and how to read it
 manifest.json               written last: format version, request ID, generation time, scope, entries per contributor
 ```
 
 - **Folders.** A contributor writes paths relative to its own folder, and the exporter adds `<Name>/` in front.
-  Contributors cannot collide with each other or overwrite `manifest.json`. Contributor names
+  Contributors cannot collide with each other or overwrite `README.txt` or `manifest.json`. Contributor names
   must be valid path segments and unique ignoring case; this is checked before anything is written.
 - **Path rules** (`ExportEntryPath`). Forward slashes, no leading or trailing slash, no empty segment, at most
   255 characters. Each segment has only letters, digits, `.`, `_` and `-`, is at most 100 characters, is not made
@@ -362,8 +502,19 @@ manifest.json               written last: format version, request ID, generation
   indented, camelCase, enums as strings. All JSON is UTF-8 without a byte order mark.
 - **Files.** `WriteFileAsync` copies the stream into the entry in chunks; neither the export nor a file is held
   in memory.
-- **No README yet.** The export holds only the data and `manifest.json`. A human-readable README explaining
-  the layout and the extended JSON fields may be added later.
+- **README.** `PrivacyExportReadme` writes `README.txt` after the data and before the manifest. See below.
+
+### The README
+
+`README.txt` explains the **format only**: the request ID and creation time, each data area with its number of
+files, the `0001.json` paging, the extended JSON wrappers (`$oid`, `$date`, `$numberDecimal`, `$binary`), and that
+secrets are never included. It holds no identifiers of the person and no tenant IDs.
+
+It makes **no statements about the processing itself**. GDPR Art. 15(1) also asks for the purposes, recipients,
+retention period, the person's rights and the right to complain. Those facts differ per deployment and are the
+operator's to state, so the README points to the operator's privacy notice instead: it links to
+`Privacy:PrivacyNoticeUrl` when set, and otherwise says the notice of the organisation that runs the service
+describes them. Operators should set the URL. Decided on 2026-12-03.
 
 ### Writing to an HTTP response
 
@@ -372,6 +523,10 @@ The response body is not seekable and rejects synchronous writes. The archive is
 (`DeflateStream.PurgeBuffers`). `AsyncOutputStream` sits between the archive and the output: async writes go
 straight through, and synchronous writes are buffered (up to 64 KiB, about 130 bytes in practice) and sent with
 the next async write. No thread blocks on the network.
+
+`ZipExportWriter` flushes every entry asynchronously before closing it. Without that, closing an entry writes all
+the compressed output the deflate stream still holds in one synchronous write. For a large entry that is more
+than 64 KiB, and the export fails (seen with a 16 MiB file).
 
 ### When an export fails
 
@@ -472,7 +627,13 @@ Rules that apply across the table:
 | Exporter, context and manifest | `Shared/Services/Privacy/Export/PrivacyExporter.cs` |
 | ZIP export writer | `Shared/Services/Privacy/Export/ZipExportWriter.cs` |
 | Export entry path rules | `Shared/Services/Privacy/Export/ExportEntryPath.cs` |
+| Export README | `Shared/Services/Privacy/Export/PrivacyExportReadme.cs` |
 | Output adapter for HTTP responses | `Shared/Services/Privacy/Export/AsyncOutputStream.cs` |
 | HMAC hashing | `Shared/Services/Privacy/Pseudonymiser.cs` |
 | Subject hash | `Shared/Services/Privacy/PrivacySubjectHasher.cs` |
 | Storable errors | `Shared/Services/Privacy/PrivacyRequestException.cs` |
+| Requester and scope | `Shared/Services/Privacy/PrivacyAccessResolver.cs` |
+| Request creation and the open-request check | `Shared/Services/Privacy/PrivacyRequestService.cs` |
+| Background worker | `Shared/Services/Privacy/PrivacyRequestWorker.cs` |
+| Erasure processor | `Shared/Services/Privacy/PrivacyErasureProcessor.cs` |
+| `404` while disabled | `Features/AdminApi/Auth/PrivacyEnabledFilter.cs` |

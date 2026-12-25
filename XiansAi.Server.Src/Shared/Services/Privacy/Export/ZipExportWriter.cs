@@ -70,6 +70,8 @@ public sealed class ZipExportWriter : IExportWriter
                 await JsonSerializer.SerializeAsync(entry, data, data.GetType(), JsonOptions, cancellationToken);
                 break;
         }
+
+        await FlushEntryAsync(entry, cancellationToken);
     }
 
     /// <exception cref="ArgumentException">The path is invalid or already written.</exception>
@@ -78,7 +80,14 @@ public sealed class ZipExportWriter : IExportWriter
         ArgumentNullException.ThrowIfNull(content);
         await using var entry = await OpenEntryAsync(path, CompressionLevel.Fastest, cancellationToken);
         await content.CopyToAsync(entry, CopyBufferSize, cancellationToken);
+        await FlushEntryAsync(entry, cancellationToken);
     }
+
+    // Closing an entry disposes its deflate stream synchronously, which writes whatever compressed output is still
+    // held back in one go. For a large entry that can exceed what AsyncOutputStream buffers from synchronous writes,
+    // and the export fails. Flushing first sends that output asynchronously, so closing writes only a few bytes.
+    private static Task FlushEntryAsync(Stream entry, CancellationToken cancellationToken) =>
+        entry.FlushAsync(cancellationToken);
 
     private async Task<Stream> OpenEntryAsync(string path, CompressionLevel compression, CancellationToken cancellationToken)
     {
