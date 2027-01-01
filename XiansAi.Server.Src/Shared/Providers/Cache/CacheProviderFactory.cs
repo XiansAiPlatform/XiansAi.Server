@@ -1,3 +1,4 @@
+using Features.Shared.Configuration;
 using Microsoft.Extensions.Logging;
 using Shared.Services;
 using StackExchange.Redis;
@@ -115,8 +116,7 @@ public class CacheProviderFactory
             GetConfigValue(configuration, "Cache:Redis:AllowInsecureConnection"),
             out var parsed) && parsed;
 
-        using var loggerFactory = LoggerFactory.Create(builder =>
-            builder.SetMinimumLevel(LogLevel.Warning).AddSimpleConsole());
+        using var loggerFactory = BootstrapLogging.CreateLoggerFactory(configuration, LogLevel.Warning);
         var logger = loggerFactory.CreateLogger("CacheProviderFactory");
 
         RedisConnectionSecurity.ValidateOrThrow(

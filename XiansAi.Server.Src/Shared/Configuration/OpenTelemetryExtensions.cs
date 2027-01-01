@@ -44,8 +44,7 @@ public static class OpenTelemetryExtensions
 
         // Bootstrap logger — uses ILogger so messages are structured records (not raw Console output),
         // appear correctly in containerised log collectors, and respect the JSON console formatter.
-        using var startupLoggerFactory = LoggerFactory.Create(lb =>
-            lb.SetMinimumLevel(LogLevel.Information).AddSimpleConsole());
+        using var startupLoggerFactory = BootstrapLogging.CreateLoggerFactory(builder.Configuration);
         var logger = startupLoggerFactory.CreateLogger(nameof(OpenTelemetryExtensions));
 
         if (string.IsNullOrWhiteSpace(otlpEndpoint))

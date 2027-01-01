@@ -82,8 +82,7 @@ public static class RequestLimitsConfiguration
             options.MemoryBufferThreshold = 65_536;
         });
 
-        using var startupLoggerFactory = LoggerFactory.Create(lb =>
-            lb.SetMinimumLevel(LogLevel.Information).AddSimpleConsole());
+        using var startupLoggerFactory = BootstrapLogging.CreateLoggerFactory(builder.Configuration);
         var logger = startupLoggerFactory.CreateLogger<Program>();
         logger.LogInformation(
             "Request limits configured - MaxRequestBodySize: {MaxRequestBodySize}MB, " +

@@ -49,7 +49,7 @@ public static class DataProtectionConfiguration
             .GetSection("DataProtection")
             .Get<DataProtectionSettings>() ?? new DataProtectionSettings();
 
-        using var loggerFactory = LoggerFactory.Create(logBuilder => logBuilder.AddConsole());
+        using var loggerFactory = BootstrapLogging.CreateLoggerFactory(builder.Configuration);
         var logger = loggerFactory.CreateLogger(typeof(DataProtectionConfiguration));
 
         // Resolve the directory to persist keys to. In Development we keep the framework default

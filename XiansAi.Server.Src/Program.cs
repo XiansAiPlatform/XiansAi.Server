@@ -56,7 +56,7 @@ public class Program
             // Load environment variables
             LoadEnvironmentVariables(commandLineArgs.CustomEnvFiles);
             
-            var loggerFactory = LoggerFactory.Create(logBuilder => logBuilder.AddConsole());
+            var loggerFactory = BootstrapLogging.CreateLoggerFactory();
             // Initialize logger
             _logger = loggerFactory.CreateLogger<Program>();
             
@@ -94,6 +94,11 @@ public class Program
             "Development",
             StringComparison.OrdinalIgnoreCase);
 
+    // These lines run before any logger exists (logging reads the env vars being loaded here),
+    // so they carry the same ISO-8601 UTC timestamp as the console logs themselves.
+    private static void WriteStartupLine(string message) =>
+        Console.WriteLine($"{DateTime.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ} {message}");
+
     /// <summary>
     /// Loads environment variables from the appropriate file(s).
     /// </summary>
@@ -102,7 +107,7 @@ public class Program
     {
         if (!IsDevelopmentEnvironment())
         {
-            Console.WriteLine("Non-Development environment: existing environment variables take precedence over .env files");
+            WriteStartupLine("Non-Development environment: existing environment variables take precedence over .env files");
             _logger?.LogInformation("Non-Development environment: existing environment variables take precedence over .env files");
         }
 
@@ -113,7 +118,7 @@ public class Program
             {
                 if (File.Exists(envFile))
                 {
-                    Console.WriteLine($"Loading custom environment file: {envFile}");
+                    WriteStartupLine($"Loading custom environment file: {envFile}");
                     _logger?.LogInformation("Loading custom environment file: {EnvFile}", envFile);
                     Env.Load(envFile, EnvFileLoadOptions);
                 }
@@ -128,14 +133,14 @@ public class Program
             // Always load the default .env file first (if it exists)
             try
             {
-                Console.WriteLine("Loading default environment file: .env");
+                WriteStartupLine("Loading default environment file: .env");
                 _logger?.LogInformation("Loading default environment file: .env");
                 Env.Load(".env", EnvFileLoadOptions);
             }
             catch (FileNotFoundException)
             {
                 // Default .env file doesn't exist, which is fine
-                Console.WriteLine("Default .env file not found, continuing with existing environment variables");
+                WriteStartupLine("Default .env file not found, continuing with existing environment variables");
                 _logger?.LogInformation("Default .env file not found, continuing with existing environment variables");
             }
             
@@ -145,13 +150,13 @@ public class Program
             
             try
             {
-                Console.WriteLine($"Loading environment variables from {envFile} (ASPNETCORE_ENVIRONMENT={envName})");
+                WriteStartupLine($"Loading environment variables from {envFile} (ASPNETCORE_ENVIRONMENT={envName})");
                 _logger?.LogInformation("Loading environment variables from {EnvFile} (ASPNETCORE_ENVIRONMENT={Environment})", envFile, envName);
                 Env.Load(envFile, EnvFileLoadOptions);
             }
             catch (FileNotFoundException)
             {
-                Console.WriteLine($"Environment file {envFile} not found, continuing with existing environment variables");
+                WriteStartupLine($"Environment file {envFile} not found, continuing with existing environment variables");
                 _logger?.LogInformation("Environment file {EnvFile} not found, continuing with existing environment variables", envFile);
             }
         }

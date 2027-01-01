@@ -63,8 +63,8 @@
     <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.15.2" />
     <PackageReference Include="OpenTelemetry.Instrumentation.Http" Version="1.15.1" />
     <PackageReference Include="OpenTelemetry.Instrumentation.Runtime" Version="1.15.1" />
-    <!-- YamlDotNet 18.1.0 fixes AIKIDO-2026-384258 -->
-    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+    <!-- YamlDotNet 18.1.2 fixes CVE-2026-142212 (18.1.0 fixed AIKIDO-2026-384258) -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
 
   </ItemGroup>
 
