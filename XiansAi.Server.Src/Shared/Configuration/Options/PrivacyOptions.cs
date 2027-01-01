@@ -34,6 +34,28 @@ public class PrivacyOptions
     public int MaxAttempts { get; init; } = 10;
 
     /// <summary>
+    /// How long a worker holds a claimed erasure. It is not extended while the erasure runs, so it must be longer than the
+    /// slowest erasure; a holder whose lease ran out loses the request at its next write.
+    /// </summary>
+    public TimeSpan LeaseDuration { get; init; } = TimeSpan.FromMinutes(30);
+
+    /// <summary>Erasures claimed per poll.</summary>
+    public int BatchSize { get; init; } = 5;
+
+    /// <summary>Wait before the first retry of a failed attempt. Later retries double it, up to <see cref="RetryMaxDelay"/>.</summary>
+    public TimeSpan RetryBaseDelay { get; init; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>Longest wait between retries.</summary>
+    public TimeSpan RetryMaxDelay { get; init; } = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// The operator's privacy notice, linked from the export's README.txt. It holds the GDPR Art. 15 information
+    /// (purposes, recipients, retention, rights, complaints) that the export itself does not state. Optional; an
+    /// absolute http or https URL.
+    /// </summary>
+    public string? PrivacyNoticeUrl { get; init; }
+
+    /// <summary>
     /// Reads the options. Durations use the server's duration format ("7d", "12h"), which the default
     /// options binder does not understand, so the section is read by hand.
     /// </summary>
@@ -52,7 +74,14 @@ public class PrivacyOptions
             ErasureDelay = ReadDuration(section, nameof(ErasureDelay), enabled) ?? defaults.ErasureDelay,
             PseudonymKey = section[nameof(PseudonymKey)],
             PollIntervalSeconds = ReadInt(section, nameof(PollIntervalSeconds), enabled) ?? defaults.PollIntervalSeconds,
-            MaxAttempts = ReadInt(section, nameof(MaxAttempts), enabled) ?? defaults.MaxAttempts
+            MaxAttempts = ReadInt(section, nameof(MaxAttempts), enabled) ?? defaults.MaxAttempts,
+            LeaseDuration = ReadDuration(section, nameof(LeaseDuration), enabled) ?? defaults.LeaseDuration,
+            BatchSize = ReadInt(section, nameof(BatchSize), enabled) ?? defaults.BatchSize,
+            RetryBaseDelay = ReadDuration(section, nameof(RetryBaseDelay), enabled) ?? defaults.RetryBaseDelay,
+            RetryMaxDelay = ReadDuration(section, nameof(RetryMaxDelay), enabled) ?? defaults.RetryMaxDelay,
+            PrivacyNoticeUrl = string.IsNullOrWhiteSpace(section[nameof(PrivacyNoticeUrl)])
+                ? null
+                : section[nameof(PrivacyNoticeUrl)]!.Trim()
         };
     }
 
@@ -131,6 +160,35 @@ public class PrivacyOptions
         if (MaxAttempts < 1)
         {
             throw new InvalidOperationException($"{SectionName}:{nameof(MaxAttempts)} must be at least 1.");
+        }
+
+        if (LeaseDuration < TimeSpan.FromMinutes(1))
+        {
+            throw new InvalidOperationException($"{SectionName}:{nameof(LeaseDuration)} must be at least 1 minute.");
+        }
+
+        if (BatchSize < 1 || BatchSize > 100)
+        {
+            throw new InvalidOperationException($"{SectionName}:{nameof(BatchSize)} must be between 1 and 100.");
+        }
+
+        if (RetryBaseDelay <= TimeSpan.Zero)
+        {
+            throw new InvalidOperationException($"{SectionName}:{nameof(RetryBaseDelay)} must be greater than zero.");
+        }
+
+        if (RetryMaxDelay < RetryBaseDelay)
+        {
+            throw new InvalidOperationException(
+                $"{SectionName}:{nameof(RetryMaxDelay)} must not be shorter than {SectionName}:{nameof(RetryBaseDelay)}.");
+        }
+
+        if (PrivacyNoticeUrl != null
+            && (!Uri.TryCreate(PrivacyNoticeUrl, UriKind.Absolute, out var notice)
+                || (notice.Scheme != Uri.UriSchemeHttps && notice.Scheme != Uri.UriSchemeHttp)))
+        {
+            throw new InvalidOperationException(
+                $"{SectionName}:{nameof(PrivacyNoticeUrl)} must be an absolute http or https URL.");
         }
     }
 }

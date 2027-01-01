@@ -5,6 +5,7 @@ using Tests.TestUtils;
 using Xians.Lib.Agents.Core;
 using Xians.Lib.Agents.Messaging;
 using Xians.Lib.Agents.Workflows.Models;
+using Xians.Lib.Temporal.Workflows.Messaging.Models;
 using Xunit;
 
 namespace Tests.IntegrationTests.AdminApi;
@@ -135,6 +136,19 @@ public class AdminApiTemporalMessagingSdkAgentLifecycleTests : AdminApiTemporalI
             tenantId, agentName, activationName, participantId, $"history-hit:{alertsMarker}", alertsTopic);
         Assert.True(hitAlerts, $"Alerts history missed same-scope text. History: {hitHistory}");
 
+        // #639: one turn stores a tool call, the next reads it back; users never see it.
+        var toolMarker = $"tool-{suffix}";
+        await SendChatAsync(tenantId, agentName, activationName, participantId, $"toolstore {toolMarker}");
+        var (stored, storeHistory) = await WaitForHistoryContainsAsync(
+            tenantId, agentName, activationName, participantId, $"toolstored:{toolMarker}:65536");
+        Assert.True(stored, $"Tool call was not stored or the size cap was not reported. History: {storeHistory}");
+
+        await SendChatAsync(tenantId, agentName, activationName, participantId, $"toolread {toolMarker}");
+        var (read, readHistory) = await WaitForHistoryContainsAsync(
+            tenantId, agentName, activationName, participantId, $"toolread-hit:{toolMarker}");
+        Assert.True(read, $"Tool call was not read back on the next turn. History: {readHistory}");
+        Assert.DoesNotContain("\"ToolCall\"", readHistory);
+
         await RemoveLibActivationAsync(tenantId, activationId);
         await RemoveLibDeploymentAsync(tenantId, agentName);
         await RemoveLibTemplateAsync(agentName);
@@ -184,6 +198,38 @@ public class AdminApiTemporalMessagingSdkAgentLifecycleTests : AdminApiTemporalI
             if (command == "seed")
             {
                 await context.ReplyAsync($"seeded:{argument}");
+                return;
+            }
+
+            if (command == "toolstore")
+            {
+                await context.SendToolCallAsync($"call-{argument}", "lookup", new { q = argument }, result: null);
+                await context.SendToolCallAsync($"call-{argument}", "lookup", new { q = argument }, new { hits = 2 });
+
+                var cap = "none";
+                try
+                {
+                    await context.SendToolCallAsync($"call-big-{argument}", "lookup", new { }, new { text = new string('x', 70_000) });
+                }
+                catch (ToolCallTooLargeException ex)
+                {
+                    cap = ex.MaxBytes?.ToString() ?? "unknown";
+                }
+
+                await context.ReplyAsync($"toolstored:{argument}:{cap}");
+                return;
+            }
+
+            if (command == "toolread")
+            {
+                var history = await context.GetChatHistoryAsync(1, 50, [HistoryMessageType.Chat, HistoryMessageType.ToolCall]);
+                var calls = history.Where(message => message.ToolCall?.CallId == $"call-{argument}").ToList();
+                var hit = calls.Count == 1
+                    && calls[0].ToolCall!.Result?.GetProperty("hits").GetInt32() == 2
+                    && calls[0].ToolCall!.Arguments?.GetProperty("q").GetString() == argument
+                    && history.All(message => message.ToolCall?.CallId != $"call-big-{argument}")
+                    && history.Any(message => message.MessageType == "Chat" && message.Text?.Contains($"toolstored:{argument}") == true);
+                await context.ReplyAsync(hit ? $"toolread-hit:{argument}" : $"toolread-miss:{argument}:{history.Count}");
                 return;
             }
 

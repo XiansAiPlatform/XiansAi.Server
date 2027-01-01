@@ -1,15 +1,4 @@
 # Production-ready Dockerfile for DockerHub
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
-WORKDIR /app
-EXPOSE 8080
-
-# Apply Ubuntu security updates on top of the base image (apt, libc, pcre2, perl, ...)
-# and install curl for health checks
-RUN apt-get update \
-    && apt-get upgrade -y --no-install-recommends \
-    && apt-get install -y --no-install-recommends curl zlib1g \
-    && rm -rf /var/lib/apt/lists/*
-
 # Build stage with multi-platform support
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG BUILDPLATFORM
@@ -40,23 +29,24 @@ FROM build AS publish
 ARG configuration=Release
 RUN dotnet publish "XiansAi.Server.csproj" -c $configuration -o /app/publish --runtime $(cat /tmp/rid) /p:UseAppHost=false
 
-# Final runtime stage
-FROM base AS final
-WORKDIR /app
+# The final image has no shell, so its keys directory is created here and copied over
+RUN mkdir -p /app/publish/keys
 
-# Create non-root user for security
-RUN groupadd -r xiansai && useradd -r -g xiansai -m xiansai
+# Final runtime stage: Ubuntu chiseled has no shell, package manager or curl. Ubuntu security
+# fixes arrive with new versions of this image. The "extra" variant adds the time zone and
+# culture data that the server needs.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled-extra AS final
+WORKDIR /app
+EXPOSE 8080
+
+# Copy published application. 999 is the non-root user that earlier images used (xiansai).
+# Keep it, so the server can still read keys in existing /app/keys volumes.
+COPY --from=publish --chown=999:999 /app/publish .
+USER 999:999
 
 # Data Protection keys directory. Mount a persistent/shared volume here so keys survive
 # container restarts and are shared across replicas (override via DataProtection__KeysDirectory).
-RUN mkdir -p /app/keys
 VOLUME ["/app/keys"]
-
-RUN chown -R xiansai:xiansai /app
-USER xiansai
-
-# Copy published application
-COPY --from=publish --chown=xiansai:xiansai /app/publish .
 
 # Environment variables with defaults
 ENV ASPNETCORE_ENVIRONMENT=Production
@@ -67,8 +57,7 @@ ENV SERVICE_TYPE=--all
 ENV ASPNETCORE_URLS=http://+:8080
 ENV ASPNETCORE_HTTP_PORTS=8080
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8080/health || exit 1
+# No HEALTHCHECK: the image has no curl or shell to run one. Point the platform's own
+# probe (Kubernetes, Azure) at http://<container>:8080/health instead.
 
 ENTRYPOINT ["dotnet", "XiansAi.Server.dll"] 

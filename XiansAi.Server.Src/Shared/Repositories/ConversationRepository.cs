@@ -78,7 +78,44 @@ public enum MessageType
     /// The frontend sends a heartbeat to verify an agent worker is available.
     /// No handler is invoked; the workflow responds immediately with available=true.
     /// </summary>
-    Heartbeat
+    Heartbeat,
+    /// <summary>
+    /// A tool call an agent made, stored so the agent can replay it on a later turn:
+    /// call id, tool name, arguments and result in <see cref="ConversationMessage.Data"/>.
+    /// Hidden from every history read unless the caller names it in its message types,
+    /// which only the Agent API does. Unlike <see cref="Tool"/>, it is never shown to users.
+    /// </summary>
+    ToolCall
+}
+
+/// <summary>
+/// Which message types a history read returns.
+/// </summary>
+public static class MessageTypeFilter
+{
+    /// <summary>The types an agent may name in <c>includeTypes</c>.</summary>
+    public static readonly IReadOnlyList<MessageType> AgentSelectableTypes =
+        [MessageType.Chat, MessageType.Tool, MessageType.Reasoning, MessageType.ToolCall];
+
+    public static readonly IReadOnlyCollection<MessageType> ChatOnly = [MessageType.Chat];
+
+    /// <summary>
+    /// With <paramref name="includeTypes"/> set, matches exactly those types. Left null, matches
+    /// every message except <see cref="MessageType.ToolCall"/>, so readers that do not ask for
+    /// tool-call records never see them.
+    /// </summary>
+    public static FilterDefinition<ConversationMessage> Build(IReadOnlyCollection<MessageType>? includeTypes)
+    {
+        var filter = Builders<ConversationMessage>.Filter;
+        if (includeTypes == null)
+        {
+            return filter.Ne(x => x.MessageType, MessageType.ToolCall);
+        }
+
+        return includeTypes.Count == 1
+            ? filter.Eq(x => x.MessageType, includeTypes.First())
+            : filter.In(x => x.MessageType, includeTypes.Cast<MessageType?>());
+    }
 }
 
 public enum ConversationThreadStatus
@@ -167,6 +204,13 @@ public class ConversationMessage
     
     [BsonElement("origin")]
     public string? Origin { get; set; }
+
+    /// <summary>
+    /// The agent's id for one tool call. Set only on <see cref="MessageType.ToolCall"/> messages,
+    /// where it is unique within a thread: storing the same id again replaces the record.
+    /// </summary>
+    [BsonElement("tool_call_id")]
+    public string? ToolCallId { get; set; }
 
     /// <summary>
     /// Optional expiry for TTL. When set, MongoDB automatically deletes the document after this time.
@@ -277,18 +321,32 @@ public interface IConversationRepository
 
     // Message operations
     Task<string> SaveMessageAsync(ConversationMessage message);
+    /// <summary>
+    /// Stores a <see cref="MessageType.ToolCall"/> message, replacing the one with the same tenant,
+    /// thread and <see cref="ConversationMessage.ToolCallId"/> if it exists. A replaced record keeps its
+    /// id and CreatedAt, so it keeps its place in the history. Returns the message id.
+    /// </summary>
+    Task<string> UpsertToolCallAsync(ConversationMessage message);
     Task<ConversationMessage?> GetMessageByIdAsync(string messageId, string tenantId);
-    Task<List<ConversationMessage>> GetMessagesByThreadIdAsync(string tenantId, string threadId, int? page = null, int? pageSize = null, string? scope = null, bool chatOnly = false);
+    /// <summary>
+    /// Messages in a thread, newest first. <paramref name="includeTypes"/> names the message types
+    /// to return; null returns every type except <see cref="MessageType.ToolCall"/>.
+    /// </summary>
+    Task<List<ConversationMessage>> GetMessagesByThreadIdAsync(string tenantId, string threadId, int? page = null, int? pageSize = null, string? scope = null, IReadOnlyCollection<MessageType>? includeTypes = null);
     /// <summary>
     /// Returns a window of messages around a specific message within a thread: up to
     /// <paramref name="contextBefore"/> messages immediately before it and up to
     /// <paramref name="contextAfter"/> messages immediately after it, plus the anchor message itself.
     /// Results are ordered chronologically (oldest first). Returns an empty list when the anchor
     /// message is not found in the tenant. The anchor message is always included regardless of
-    /// <paramref name="chatOnly"/>.
+    /// <paramref name="includeTypes"/>; null includes every type except <see cref="MessageType.ToolCall"/>.
     /// </summary>
-    Task<List<ConversationMessage>> GetThreadContextAroundMessageAsync(string tenantId, string threadId, string messageId, int contextBefore, int contextAfter, bool chatOnly = false);
-    Task<List<ConversationMessage>> GetMessagesByWorkflowAndParticipantAsync(string workflowId, string participantId, int page, int pageSize, string? scope = null, string sortOrder = "desc");
+    Task<List<ConversationMessage>> GetThreadContextAroundMessageAsync(string tenantId, string threadId, string messageId, int contextBefore, int contextAfter, IReadOnlyCollection<MessageType>? includeTypes = null);
+    /// <summary>
+    /// Messages for a workflow and participant in the current tenant. <paramref name="includeTypes"/>
+    /// names the message types to return; null returns every type except <see cref="MessageType.ToolCall"/>.
+    /// </summary>
+    Task<List<ConversationMessage>> GetMessagesByWorkflowAndParticipantAsync(string workflowId, string participantId, int page, int pageSize, string? scope = null, string sortOrder = "desc", IReadOnlyCollection<MessageType>? includeTypes = null);
     Task<bool> DeleteMessagesByThreadIdAsync(string threadId);
     Task<bool> DeleteMessagesByWorkflowParticipantAndScopeAsync(string tenantId, string workflowId, string participantId, string? scope);
 
@@ -671,6 +729,59 @@ public class ConversationRepository : IConversationRepository
         return message.Id;
     }
 
+    public async Task<string> UpsertToolCallAsync(ConversationMessage message)
+    {
+        if (message.MessageType != MessageType.ToolCall || string.IsNullOrEmpty(message.ToolCallId))
+        {
+            throw new ArgumentException("A tool-call record needs MessageType ToolCall and a ToolCallId", nameof(message));
+        }
+
+        var filterBuilder = Builders<ConversationMessage>.Filter;
+        var filter = filterBuilder.And(
+            filterBuilder.Eq(x => x.TenantId, message.TenantId),
+            filterBuilder.Eq(x => x.ThreadId, message.ThreadId),
+            filterBuilder.Eq(x => x.MessageType, MessageType.ToolCall),
+            filterBuilder.Eq(x => x.ToolCallId, message.ToolCallId));
+
+        // Thread UpdatedAt is left alone: the record is hidden from users, so it must not move the
+        // thread in their list.
+        var update = Builders<ConversationMessage>.Update
+            .Set(x => x.Data, ConvertToBsonDocument(message.Data))
+            .Set(x => x.UpdatedAt, DateTime.UtcNow)
+            .Set(x => x.ExpiresAt, message.ExpiresAt)
+            .Set(x => x.ParticipantId, message.ParticipantId)
+            .Set(x => x.WorkflowId, message.WorkflowId)
+            .Set(x => x.WorkflowType, message.WorkflowType)
+            .Set(x => x.Scope, message.Scope)
+            .Set(x => x.Direction, message.Direction)
+            .Set(x => x.Status, message.Status)
+            .Set(x => x.CreatedBy, message.CreatedBy)
+            .SetOnInsert(x => x.CreatedAt, message.CreatedAt);
+
+        var options = new FindOneAndUpdateOptions<ConversationMessage, BsonDocument>
+        {
+            IsUpsert = true,
+            ReturnDocument = ReturnDocument.After,
+            Projection = Builders<ConversationMessage>.Projection.Include(x => x.Id)
+        };
+
+        return await MongoRetryHelper.ExecuteWithRetryAsync(async () =>
+        {
+            BsonDocument stored;
+            try
+            {
+                stored = await _messagesCollection.FindOneAndUpdateAsync(filter, update, options);
+            }
+            catch (MongoCommandException ex) when (ex.Code == 11000)
+            {
+                // Two stores of the same call id raced and the other one inserted first;
+                // this attempt now matches that record and updates it.
+                stored = await _messagesCollection.FindOneAndUpdateAsync(filter, update, options);
+            }
+            return stored["_id"].AsObjectId.ToString();
+        }, _logger, operationName: "UpsertToolCall");
+    }
+
     public async Task<ConversationMessage?> GetMessageByIdAsync(string messageId, string tenantId)
     {
         return await MongoRetryHelper.ExecuteWithRetryAsync(async () =>
@@ -698,7 +809,8 @@ public class ConversationRepository : IConversationRepository
                 .Include(x => x.TaskId)
                 .Include(x => x.Scope)
                 .Include(x => x.RequestId)
-                .Include(x => x.Origin);
+                .Include(x => x.Origin)
+                .Include(x => x.ToolCallId);
 
             var message = await _messagesCollection
                 .Find(messageFilter)
@@ -718,7 +830,7 @@ public class ConversationRepository : IConversationRepository
     }
 
     public async Task<List<ConversationMessage>> GetMessagesByThreadIdAsync(
-string tenantId, string threadId, int? page = null, int? pageSize = null, string? scope = null, bool chatOnly = false)
+string tenantId, string threadId, int? page = null, int? pageSize = null, string? scope = null, IReadOnlyCollection<MessageType>? includeTypes = null)
     {
         return await MongoRetryHelper.ExecuteWithRetryAsync(async () =>
         {
@@ -750,12 +862,9 @@ string tenantId, string threadId, int? page = null, int? pageSize = null, string
                 }
             }
 
-            if (chatOnly)
-            {
-                messageFilter = Builders<ConversationMessage>.Filter.And(
-                    messageFilter, 
-                    Builders<ConversationMessage>.Filter.Eq(x => x.MessageType, MessageType.Chat));
-            }
+            messageFilter = Builders<ConversationMessage>.Filter.And(
+                messageFilter,
+                MessageTypeFilter.Build(includeTypes));
 
             var query = _messagesCollection.Find(messageFilter)
                 .Sort(Builders<ConversationMessage>.Sort.Descending(x => x.CreatedAt));
@@ -792,7 +901,8 @@ string tenantId, string threadId, int? page = null, int? pageSize = null, string
                 .Include(x => x.TaskId)
                 .Include(x => x.Scope)
                 .Include(x => x.RequestId)
-                .Include(x => x.Origin);
+                .Include(x => x.Origin)
+                .Include(x => x.ToolCallId);
 
             var messages = await query.Project<ConversationMessage>(projection).ToListAsync();
             
@@ -810,7 +920,7 @@ string tenantId, string threadId, int? page = null, int? pageSize = null, string
     }
 
     public async Task<List<ConversationMessage>> GetThreadContextAroundMessageAsync(
-        string tenantId, string threadId, string messageId, int contextBefore, int contextAfter, bool chatOnly = false)
+        string tenantId, string threadId, string messageId, int contextBefore, int contextAfter, IReadOnlyCollection<MessageType>? includeTypes = null)
     {
         return await MongoRetryHelper.ExecuteWithRetryAsync(async () =>
         {
@@ -838,11 +948,7 @@ string tenantId, string threadId, int? page = null, int? pageSize = null, string
                 filterBuilder.Eq(x => x.TenantId, tenantId),
                 filterBuilder.Eq(x => x.ThreadId, threadId));
 
-            if (chatOnly)
-            {
-                baseFilter = filterBuilder.And(baseFilter,
-                    filterBuilder.Eq(x => x.MessageType, MessageType.Chat));
-            }
+            baseFilter = filterBuilder.And(baseFilter, MessageTypeFilter.Build(includeTypes));
 
             // Messages immediately before the anchor: newest-first, then reversed to chronological order.
             var beforeMessages = new List<ConversationMessage>();
@@ -890,7 +996,7 @@ string tenantId, string threadId, int? page = null, int? pageSize = null, string
     }
 
     public async Task<List<ConversationMessage>> GetMessagesByWorkflowAndParticipantAsync(
-        string workflowId, string participantId, int page, int pageSize, string? scope = null, string sortOrder = "desc")
+        string workflowId, string participantId, int page, int pageSize, string? scope = null, string sortOrder = "desc", IReadOnlyCollection<MessageType>? includeTypes = null)
     {
         return await MongoRetryHelper.ExecuteWithRetryAsync(async () =>
         {
@@ -916,6 +1022,8 @@ string tenantId, string threadId, int? page = null, int? pageSize = null, string
                 filter = filterBuilder.And(filter, filterBuilder.Eq(x => x.Scope, scope));
             }
 
+            filter = filterBuilder.And(filter, MessageTypeFilter.Build(includeTypes));
+
             // Optimized projection for better memory usage
             var projection = Builders<ConversationMessage>.Projection
                 .Include(x => x.Id)
@@ -936,7 +1044,8 @@ string tenantId, string threadId, int? page = null, int? pageSize = null, string
                 .Include(x => x.TaskId)
                 .Include(x => x.Scope)
                 .Include(x => x.RequestId)
-                .Include(x => x.Origin);
+                .Include(x => x.Origin)
+                .Include(x => x.ToolCallId);
 
             // Apply sort order based on parameter
             var sort = sortOrder.ToLowerInvariant() == "asc" 
@@ -1248,11 +1357,13 @@ string tenantId, string threadId, int? page = null, int? pageSize = null, string
             // This eliminates the need for two separate aggregations, cutting query time in half
             var pipeline = new[]
             {
-                // Match documents for this thread
+                // Match documents for this thread. Tool-call records are agent-only, so they
+                // neither create a topic nor count towards one.
                 new BsonDocument("$match", new BsonDocument
                 {
                     { "tenant_id", tenantId },
-                    { "thread_id", threadId }
+                    { "thread_id", threadId },
+                    { "message_type", new BsonDocument("$ne", nameof(MessageType.ToolCall)) }
                 }),
                 // Group by scope to get topic statistics
                 new BsonDocument("$group", new BsonDocument
@@ -1609,7 +1720,8 @@ string tenantId, string threadId, int? page = null, int? pageSize = null, string
             .Include(x => x.TaskId)
             .Include(x => x.Scope)
             .Include(x => x.RequestId)
-            .Include(x => x.Origin);
+            .Include(x => x.Origin)
+            .Include(x => x.ToolCallId);
     }
 
     private async Task<ConversationThread?> GetByCompositeKeyAsync(string tenantId, string workflowId, string participantId)

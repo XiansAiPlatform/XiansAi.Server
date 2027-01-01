@@ -152,6 +152,7 @@ not in the yaml:
 | Environment variable | Applies to | Default |
 |---|---|---|
 | `Messaging__HeartbeatRetention` | Heartbeat messages (incoming and outgoing) | `1h` |
+| `Messaging__ToolCallRetention` | Agent tool-call records (`ToolCall` messages). Storing the same call id again restarts the window | `Messaging__MessageRetention` |
 | `Messaging__MessageRetention` | All other messages | `180d` |
 
 The value uses the same format as above (`30d`, `12h`, `5d 6h`). Unset, empty or invalid values use the

@@ -165,12 +165,10 @@ docker run -d \
 
 ### Health Check
 
-The container includes a health check endpoint:
+The server has a health endpoint. The image has no built-in Docker health check, so point your
+platform's own probe (Kubernetes, Azure) at `/health` on port 8080.
 
 ```bash
-# Check container health
-docker ps
-
 # Manual health check
 curl http://localhost:5001/health
 ```
@@ -290,8 +288,8 @@ docker buildx build \
    # Check logs
    docker logs xians-server-standalone
    
-   # Check environment variables
-   docker exec xians-server-standalone env
+   # Check environment variables (the image has no shell, so "docker exec ... env" does not work)
+   docker inspect --format '{{json .Config.Env}}' xians-server-standalone
    ```
 
 6. **HTTPS Certificate Error:**
@@ -321,7 +319,7 @@ docker buildx build \
 
 ### Health Check Failures
 
-If the container health check fails:
+If the health endpoint does not respond:
 
 1. Check if the application is listening on the correct port
 2. Verify environment variables are set correctly

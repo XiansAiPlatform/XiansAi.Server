@@ -131,4 +131,50 @@ public class MongoIndexDefinitionTests
 
         Assert.False(DomainIndex().MatchesExistingIndex(existing));
     }
+
+    private static MongoIndexDefinition ToolCallIndex() => new()
+    {
+        Name = "thread_tool_call_lookup",
+        Keys = new Dictionary<string, string> { ["thread_id"] = "asc", ["tool_call_id"] = "asc" },
+        Unique = true,
+        PartialFilter = new Dictionary<string, string> { ["message_type"] = "ToolCall" }
+    };
+
+    private static BsonDocument ExistingToolCallIndex(BsonDocument? partialFilter)
+    {
+        var index = new BsonDocument
+        {
+            { "name", "thread_tool_call_lookup" },
+            { "key", new BsonDocument { { "thread_id", 1 }, { "tool_call_id", 1 } } },
+            { "unique", true }
+        };
+        if (partialFilter != null) index["partialFilterExpression"] = partialFilter;
+        return index;
+    }
+
+    [Fact]
+    public void MatchesExistingIndex_AcceptsSamePartialFilter()
+    {
+        Assert.True(ToolCallIndex().MatchesExistingIndex(
+            ExistingToolCallIndex(new BsonDocument("message_type", "ToolCall"))));
+    }
+
+    [Fact]
+    public void MatchesExistingIndex_DetectsMissingOrChangedPartialFilter()
+    {
+        Assert.False(ToolCallIndex().MatchesExistingIndex(ExistingToolCallIndex(null)));
+        Assert.False(ToolCallIndex().MatchesExistingIndex(
+            ExistingToolCallIndex(new BsonDocument("message_type", "Tool"))));
+    }
+
+    [Fact]
+    public void MatchesExistingIndex_DetectsPartialFilterTheDefinitionNoLongerAsksFor()
+    {
+        Assert.False(DomainIndex().MatchesExistingIndex(new BsonDocument
+        {
+            { "name", "domain_1" },
+            { "key", new BsonDocument { { "domain", 1 } } },
+            { "partialFilterExpression", new BsonDocument("domain", "x") }
+        }));
+    }
 }

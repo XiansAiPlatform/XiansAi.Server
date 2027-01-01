@@ -96,6 +96,8 @@ public class XiansAiWebApplicationFactory : WebApplicationFactory<Program>
             var mockEmailService = new Mock<IEmailService>();
             mockEmailService.Setup(x => x.SendEmailAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>()))
                 .Returns(Task.CompletedTask);
+            mockEmailService.Setup(x => x.SendToEachAsync(It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((string? _, IReadOnlyCollection<string> to, string _, string _, CancellationToken _) => new EmailBatchResult(true, to.Count));
             RemoveService<IEmailService>(services);
             services.AddSingleton(mockEmailService.Object);
 
