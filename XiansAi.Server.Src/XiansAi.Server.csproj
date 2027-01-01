@@ -33,8 +33,8 @@
     <PackageReference Include="MongoDB.Driver" Version="3.13.0" />
     <PackageReference Include="MongoDB.Driver.Core.Extensions.DiagnosticSources" Version="3.0.0" />
     <!-- Pin patched versions to override vulnerable transitive dependencies from MongoDB.Driver -->
-    <!-- SharpCompress 0.50.4 fixes GHSA-6c8g-7p36-r338 (CVE-2026-44788) and GHSA-rch7-vc9j-fw2v -->
-    <PackageReference Include="SharpCompress" Version="0.50.4" />
+    <!-- SharpCompress 0.51.0 fixes GHSA-32v2-jhvr-fx9h and GHSA-fmj8-j529-4xxw. Do not use 1.0.0: it has an open advisory (GHSA-69q8-w222-q759) -->
+    <PackageReference Include="SharpCompress" Version="0.51.0" />
     <!-- Snappier 1.3.1 fixes GHSA-pggp-6c3x-2xmx (CVE-2026-44302) -->
     <PackageReference Include="Snappier" Version="1.3.1" />
     <!-- Pin over the vulnerable transitive version from MailKit/MimeKit and Microsoft.Identity.Web -->
