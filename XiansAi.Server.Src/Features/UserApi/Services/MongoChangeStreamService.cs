@@ -165,6 +165,10 @@ namespace Features.UserApi.Services
                             var message = changeDoc.FullDocument;
                             if (message == null) continue;
 
+                            // Tool-call records are for the agent only: never pushed to users,
+                            // never answer a pending request, and their payload is not logged.
+                            if (message.MessageType == MessageType.ToolCall) continue;
+
                             if (message.Origin != null && message.Origin.StartsWith("app:"))
                             {
                                 var processedEventRepository = scope.ServiceProvider.GetRequiredService<IProcessedEventRepository>();

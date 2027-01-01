@@ -23,6 +23,17 @@ public class MongoIndexDefinition
     public TimeSpan? ExpireAfter { get; init; }
 
     /// <summary>
+    /// Optional partial filter, as field to string value equalities (yaml "partial_filter").
+    /// The index then holds only the documents that match every entry.
+    /// </summary>
+    public Dictionary<string, string>? PartialFilter { get; init; }
+
+    public BsonDocument? PartialFilterDocument() =>
+        PartialFilter is { Count: > 0 }
+            ? new BsonDocument(PartialFilter.Select(entry => new BsonElement(entry.Key, entry.Value)))
+            : null;
+
+    /// <summary>
     /// Returns true when an index already present in MongoDB still matches this definition.
     /// Only the options this definition can express are compared, so unrelated server-side
     /// metadata is never mistaken for drift. "background" is excluded because MongoDB has
@@ -36,7 +47,17 @@ public class MongoIndexDefinition
         return KeysMatch(existingIndex)
             && existingIndex.GetValue("unique", false).ToBoolean() == (Unique ?? false)
             && existingIndex.GetValue("sparse", false).ToBoolean() == (Sparse ?? false)
-            && ExpiryMatches(existingIndex);
+            && ExpiryMatches(existingIndex)
+            && PartialFilterMatches(existingIndex);
+    }
+
+    private bool PartialFilterMatches(BsonDocument existingIndex)
+    {
+        var expected = PartialFilterDocument();
+        if (!existingIndex.TryGetValue("partialFilterExpression", out var existing))
+            return expected == null;
+
+        return expected != null && existing is BsonDocument existingDocument && existingDocument.Equals(expected);
     }
 
     private bool KeysMatch(BsonDocument existingIndex)
@@ -290,11 +311,15 @@ public class MongoIndexSynchronizer(
                 : indexKeysBuilder.Descending(k.Key))
         );
 
-        var options = new CreateIndexOptions { Name = def.Name };
+        var options = new CreateIndexOptions<object> { Name = def.Name };
         if (def.Unique.HasValue) options.Unique = def.Unique.Value;
         if (def.Sparse.HasValue) options.Sparse = def.Sparse.Value;
         if (def.Background.HasValue) options.Background = def.Background.Value;
         if (def.ExpireAfter.HasValue) options.ExpireAfter = def.ExpireAfter;
+        if (def.PartialFilterDocument() is { } partialFilter)
+        {
+            options.PartialFilterExpression = new BsonDocumentFilterDefinition<object>(partialFilter);
+        }
 
         return new CreateIndexModel<object>(indexKeys, options);
     }
@@ -377,7 +402,8 @@ public class MongoIndexSynchronizer(
             Unique = definition.Unique,
             Sparse = definition.Sparse,
             Background = definition.Background,
-            ExpireAfter = overrideValue.Value
+            ExpireAfter = overrideValue.Value,
+            PartialFilter = definition.PartialFilter
         };
     }
 } 
