@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Text;
+using Shared.Configuration;
 using Shared.Data.Models;
 
 namespace Shared.Services.Privacy.Export;
@@ -8,7 +10,7 @@ public interface IPrivacyExporter
 {
     /// <summary>
     /// Writes each contributor's data into its own folder, in <see cref="IPersonalDataContributor.Order"/>,
-    /// then <c>manifest.json</c>.
+    /// then <c>README.txt</c> and <c>manifest.json</c>.
     /// </summary>
     /// <remarks>
     /// If a contributor fails, the ZIP is left unfinished so it can't be opened. The caller must abort the response.
@@ -45,12 +47,15 @@ public sealed class PrivacyExporter : IPrivacyExporter
 
     private readonly IReadOnlyList<IPersonalDataContributor> _contributors;
     private readonly TimeProvider _timeProvider;
+    private readonly PrivacyOptions _options;
 
-    public PrivacyExporter(IEnumerable<IPersonalDataContributor> contributors, TimeProvider timeProvider)
+    public PrivacyExporter(
+        IEnumerable<IPersonalDataContributor> contributors, TimeProvider timeProvider, PrivacyOptions options)
     {
         ArgumentNullException.ThrowIfNull(contributors);
         _contributors = contributors.ToList();
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _options = options ?? throw new ArgumentNullException(nameof(options));
     }
 
     public async Task ExportAsync(PrivacyExportContext context, Stream output, CancellationToken cancellationToken)
@@ -81,6 +86,10 @@ public sealed class PrivacyExporter : IPrivacyExporter
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        var readme = PrivacyExportReadme.Build(context.RequestId, generatedAt, results, _options.PrivacyNoticeUrl);
+        await writer.WriteFileAsync(
+            PrivacyExportReadme.Path, new MemoryStream(Encoding.UTF8.GetBytes(readme)), cancellationToken);
+
         var manifest = new PrivacyExportManifest(
             FormatVersion,
             context.RequestId,
@@ -97,7 +106,7 @@ public sealed class PrivacyExporter : IPrivacyExporter
 
     private List<IPersonalDataContributor> OrderedContributors()
     {
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ManifestPath };
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ManifestPath, PrivacyExportReadme.Path };
         foreach (var contributor in _contributors)
         {
             if (!ExportEntryPath.IsValidSegment(contributor.Name))

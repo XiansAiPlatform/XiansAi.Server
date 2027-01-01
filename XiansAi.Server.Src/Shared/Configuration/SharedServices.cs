@@ -167,6 +167,10 @@ public static class SharedServices
         services.AddScoped<IPrivacyRequestRepository, PrivacyRequestRepository>();
         services.AddScoped<IPrivacySubjectResolver, PrivacySubjectResolver>();
         services.AddScoped<IPrivacySubjectHasher, PrivacySubjectHasher>();
+        services.AddScoped<IPrivacyAccessResolver, PrivacyAccessResolver>();
+        // Every request is created here. The default guard allows everything until the open-request guard replaces it.
+        services.AddScoped<IPrivacyOpenRequestGuard, AllowAllOpenRequestGuard>();
+        services.AddScoped<IPrivacyRequestService, PrivacyRequestService>();
         services.AddScoped<IPersonalDataDiscovery, PersonalDataDiscovery>();
         services.AddScoped<IPrivacyExporter, PrivacyExporter>();
 
@@ -190,6 +194,10 @@ public static class SharedServices
                 provider.GetRequiredService<IPrivacyFieldDecryptor>(),
                 provider.GetRequiredService<ISecretStoreProvider>()));
         }
+
+        // Due erasures are claimed and run in the background, each in its own scope.
+        services.AddScoped<IPrivacyErasureProcessor, PrivacyErasureProcessor>();
+        services.AddHostedService<PrivacyRequestWorker>();
 
         return services;
     }
